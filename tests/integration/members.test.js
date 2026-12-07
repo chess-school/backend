@@ -4,14 +4,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const express = require('express');
-const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const db = require('../helpers/pgTestDb');
 
 process.env.JWT_SECRET = 'integration-test-secret';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_dummy';
 
-let mongo, server, API, models;
+let server, API, repos;
 const users = {};
 
 const call = async (method, url, who, body, clubId) => {
@@ -28,14 +27,13 @@ const call = async (method, url, who, body, clubId) => {
 };
 
 const mkUser = async (key, roles) => {
-    const u = await models.User.create({ firstName: key, lastName: 'T', email: `${key}@t.io`, password: 'secret123', roles });
+    const u = await repos.user.create({ firstName: key, lastName: 'T', email: `${key}@t.io`, password: 'secret123', roles });
     users[key] = { u, id: String(u._id), token: jwt.sign({ id: String(u._id), uuid: u.uuid, roles, sessionTokenVersion: 0 }, process.env.JWT_SECRET) };
     return u;
 };
 
 test.before(async () => {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await db.setup();
     const app = express();
     app.use(express.json());
     app.use((req, res, next) => { req.t = (k) => k; req.language = 'en'; next(); });
@@ -45,11 +43,12 @@ test.before(async () => {
     const port = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
     API = `http://127.0.0.1:${port}/api/v2`;
 
-    models = {
-        User: require('../../v2/models/User'),
-        Coach: require('../../v2/models/Coach'),
-        Club: require('../../v2/models/Club'),
-        ClubMembership: require('../../v2/models/ClubMembership'),
+    repos = {
+        user: require('../../v2/repositories/user.repo'),
+        club: require('../../v2/repositories/club.repo'),
+        membership: require('../../v2/repositories/clubMembership.repo'),
+        coach: require('../../v2/repositories/coach.repo'),
+        siteSettings: require('../../v2/repositories/siteSettings.repo'),
     };
     await mkUser('Owner', ['USER']);        // роль COACH выдаст сам createClub
     await mkUser('Member', ['USER']);       // существующий пользователь для приглашения
@@ -57,9 +56,8 @@ test.before(async () => {
 });
 
 test.after(async () => {
-    await mongoose.disconnect();
     if (server) await new Promise((r) => server.close(r));
-    if (mongo) await mongo.stop();
+    await db.teardown();
 });
 
 test('создание клуба выдаёт владельцу глобальную роль COACH и коуч-профиль', async () => {
@@ -67,9 +65,9 @@ test('создание клуба выдаёт владельцу глобаль
     assert.equal(created.status, 201);
     users.Owner.club = created.data._id;
 
-    const u = await models.User.findById(users.Owner.id).lean();
+    const u = await repos.user.findById(users.Owner.id);
     assert.ok(u.roles.includes('COACH'), 'владелец получил глобальную роль COACH');
-    const coach = await models.Coach.findOne({ user: users.Owner.id }).lean();
+    const coach = await repos.coach.findByUser(users.Owner.id);
     assert.ok(coach, 'владельцу создан коуч-профиль');
 });
 
@@ -88,7 +86,7 @@ test('приглашение существующего пользователя
     assert.equal(inv.data.data.status, 'active');
 
     // trainer — обучающая роль → получил COACH + коуч-профиль
-    const mu = await models.User.findById(users.Member.id).lean();
+    const mu = await repos.user.findById(users.Member.id);
     assert.ok(mu.roles.includes('COACH'));
 
     const list = await call('GET', '/members', 'Owner', null, users.Owner.club);

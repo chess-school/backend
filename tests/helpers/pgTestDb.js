@@ -30,7 +30,9 @@ async function setup() {
   process.env.PG_POOL_MAX = process.env.PG_POOL_MAX || '4';
   execFileSync(path.join(ROOT, 'node_modules/.bin/prisma'), ['migrate', 'deploy'], {
     cwd: ROOT,
-    env: process.env,
+    // Каждый файл мигрирует СВОЮ схему; глобальный advisory lock Prisma при параллельном
+    // запуске node --test упирается в таймаут 10с (P1002) — для изолированных схем он не нужен.
+    env: { ...process.env, PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK: '1' },
     stdio: 'pipe',
   });
   prisma = require('../../v2/lib/prisma')();

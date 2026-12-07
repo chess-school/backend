@@ -4,14 +4,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const express = require('express');
-const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const db = require('../helpers/pgTestDb');
 
 process.env.JWT_SECRET = 'integration-test-secret';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_dummy';
 
-let mongo, server, API, models;
+let server, API, repos;
 const users = {};
 let anna, boris, unverified, course;
 
@@ -25,8 +24,7 @@ const call = async (method, url, who, body) => {
 };
 
 test.before(async () => {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await db.setup();
     const app = express();
     app.use(express.json());
     app.use((req, res, next) => { req.t = (k) => k; req.language = 'en'; next(); });
@@ -36,19 +34,16 @@ test.before(async () => {
     const port = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
     API = `http://127.0.0.1:${port}/api/v2`;
 
-    models = {
-        User: require('../../v2/models/User'),
-        Coach: require('../../v2/models/Coach'),
-        Course: require('../../v2/models/Course'),
-        TrainingContract: require('../../v2/models/TrainingContract'),
-        CoachRequest: require('../../v2/models/CoachRequest'),
-        Notification: require('../../v2/models/Notification'),
+    repos = {
+        user: require('../../v2/repositories/user.repo'),
+        coach: require('../../v2/repositories/coach.repo'),
+        course: require('../../v2/repositories/course.repo'),
+        group: require('../../v2/repositories/group.repo'),
     };
-    await Promise.all(Object.values(models).map((m) => m.syncIndexes()));
 
     const mk = async (key, firstName, lastName, roles) => {
-        const u = await models.User.create({ firstName, lastName, email: `${key.toLowerCase()}@school.io`, password: 'secret123', roles, sessionTokenVersion: 1 });
-        users[key] = { u, id: String(u._id), token: jwt.sign({ id: u._id, roles, sessionTokenVersion: 1 }, process.env.JWT_SECRET, { expiresIn: '1h' }) };
+        const u = await repos.user.create({ firstName, lastName, email: `${key.toLowerCase()}@school.io`, password: 'secret123', roles });
+        users[key] = { u, id: String(u._id), token: jwt.sign({ id: String(u._id), uuid: u.uuid, roles, sessionTokenVersion: 0 }, process.env.JWT_SECRET, { expiresIn: '1h' }) };
     };
     await mk('Anna', 'Anna', 'Kowalska', ['USER', 'COACH']);
     await mk('Boris', 'Boris', 'Spassky', ['USER', 'COACH']);
@@ -56,18 +51,16 @@ test.before(async () => {
     await mk('Student', 'Ivan', 'Petrov', ['USER']);
     await mk('Admin', 'Root', 'Admin', ['USER', 'ADMIN']);
 
-    anna = await models.Coach.create({ user: users.Anna.u._id, isVerified: true, headline: { en: 'Endgame expert' }, bio: { en: 'FIDE trainer' }, platformRating: { average: 4.9, count: 10 } });
-    boris = await models.Coach.create({ user: users.Boris.u._id, isVerified: true, headline: { en: 'Openings' }, platformRating: { average: 4.1, count: 3 } });
-    unverified = await models.Coach.create({ user: users.Hidden.u._id, isVerified: false, headline: { en: 'Hidden' } });
-    // Курс Анны — без валидации схемы (важны только автор, цена и статус)
-    const { insertedId } = await models.Course.collection.insertOne({ title: { en: 'Endgames' }, authors: [anna._id], price: { amount: 0, currency: 'USD' }, status: 'published' });
-    course = { _id: insertedId };
+    anna = await repos.coach.upsertByUser(users.Anna.id, { set: { isVerified: true, headline: { en: 'Endgame expert' }, bio: { en: 'FIDE trainer' }, platformRating: { average: 4.9, count: 10 } } });
+    boris = await repos.coach.upsertByUser(users.Boris.id, { set: { isVerified: true, headline: { en: 'Openings' }, platformRating: { average: 4.1, count: 3 } } });
+    unverified = await repos.coach.upsertByUser(users.Hidden.id, { set: { isVerified: false, headline: { en: 'Hidden' } } });
+    // Курс Анны (важны только автор, цена и статус); title в PG — строка
+    course = await repos.course.create({ title: 'Endgames', description: '', authors: [anna._id], price: { amount: 0, currency: 'USD' }, status: 'published' });
 });
 
 test.after(async () => {
-    await new Promise((resolve) => server.close(resolve));
-    await mongoose.disconnect();
-    await mongo.stop();
+    if (server) await new Promise((r) => server.close(r));
+    await db.teardown();
 });
 
 test('список: только верифицированные, рейтинг по убыванию, объект { data, pagination }; поиск по имени', async () => {
@@ -107,7 +100,7 @@ test('заявка: отправка, повтор — 409, себе — 422, н
 
     const mine = await call('GET', '/coaches/requests/sent', 'Student');
     assert.deepEqual(mine.data.data.map((r) => [r.coach.user.firstName, r.status]), [['Anna', 'pending']]);
-    const notified = await models.Notification.findOne({ recipient: users.Anna.u._id, type: 'COACH_REQUEST' }).lean();
+    const notified = await db.prisma.notification.findFirst({ where: { recipientId: users.Anna.id, type: 'COACH_REQUEST' } });
     assert.ok(notified, 'тренер получил уведомление');
 });
 
@@ -125,16 +118,16 @@ test('тренер видит только свои заявки; одобрен
     const approved = await call('PATCH', `/coaches/me/requests/${id}`, 'Anna', { status: 'approved', courseId: String(course._id) });
     assert.equal(approved.status, 200, JSON.stringify(approved.data));
     assert.equal(approved.data.data.status, 'approved');
-    const contract = await models.TrainingContract.findOne({ student: users.Student.u._id, coach: anna._id }).lean();
+    const contract = await db.prisma.trainingContract.findFirst({ where: { studentId: users.Student.id, coachId: anna._id } });
     assert.ok(contract, 'создана запись на курс — ученик в «Моих учениках»');
-    assert.equal(String(contract.course), String(course._id));
-    assert.equal(String(approved.data.data.enrollment), String(contract._id));
+    assert.equal(String(contract.courseId), String(course._id));
+    assert.equal(String(approved.data.data.enrollment), String(contract.id));
 
     const twice = await call('PATCH', `/coaches/me/requests/${id}`, 'Anna', { status: 'rejected' });
     assert.equal(twice.data.code, 'REQUEST_ALREADY_DECIDED');
     // Уже ученик — новая заявка тому же тренеру не нужна
     assert.equal((await call('POST', `/coaches/${anna._id}/requests`, 'Student', { experience: 'Advanced' })).data.code, 'ALREADY_STUDENT');
-    assert.ok(await models.Notification.exists({ recipient: users.Student.u._id, type: 'COACH_REQUEST_DECIDED' }));
+    assert.ok(await db.prisma.notification.findFirst({ where: { recipientId: users.Student.id, type: 'COACH_REQUEST_DECIDED' } }));
 
     // Без courseId — ученик записывается на персональный курс тренера (создаётся автоматически)
     assert.equal((await call('POST', `/coaches/${anna._id}/requests`, 'Admin', { experience: 'Advanced' })).status, 201);
@@ -142,11 +135,11 @@ test('тренер видит только свои заявки; одобрен
     const adminReq = pending.find((r) => r.student.firstName === 'Root');
     const auto = await call('PATCH', `/coaches/me/requests/${adminReq._id}`, 'Anna', { status: 'approved' });
     assert.equal(auto.status, 200, JSON.stringify(auto.data));
-    const personal = await models.Course.findOne({ authors: anna._id, title: 'Individual lessons' }).lean();
+    const personal = await db.prisma.course.findFirst({ where: { authorIds: { has: anna._id }, title: 'Individual lessons' } });
     assert.ok(personal, 'создан персональный курс тренера');
-    const adminContract = await models.TrainingContract.findOne({ student: users.Admin.u._id, coach: anna._id }).lean();
+    const adminContract = await db.prisma.trainingContract.findFirst({ where: { studentId: users.Admin.id, coachId: anna._id } });
     assert.ok(adminContract, 'ученик записан без выбора курса');
-    assert.equal(String(adminContract.course), String(personal._id), 'запись на персональный курс');
+    assert.equal(String(adminContract.courseId), String(personal.id), 'запись на персональный курс');
 });
 
 test('отклонение; админ видит заявки всех тренеров; повторная заявка после отказа разрешена', async () => {

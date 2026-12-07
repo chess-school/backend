@@ -1,25 +1,26 @@
 // Integration: Интерактивный класс — REST /api/v2/classrooms/:id/token (LiveKit-доступ) и socket.io
 // namespace /classroom (учебная доска, передача хода, «поднять руку», lifecycle урока) на настоящих
-// роутах, authV2 и classroomManager поверх in-memory MongoDB. Redis не поднимаем — менеджер работает
+// роутах, authV2 и classroomManager поверх PostgreSQL (своя схема на файл). Redis не поднимаем — менеджер работает
 // в некластерном режиме (состояние в памяти), рассылку делает дефолтный in-memory adapter socket.io.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const crypto = require('crypto');
 const express = require('express');
-const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const { Server } = require('socket.io');
 const { io: connect } = require('socket.io-client');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const db = require('../helpers/pgTestDb');
+const { newId } = require('../../v2/lib/id');
 
+delete process.env.REDIS_URL; // pgTestDb подгружает .env (там REDIS_URL) — остаёмся в некластерном режиме
 process.env.JWT_SECRET = 'integration-test-secret';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_dummy';
 process.env.LIVEKIT_API_KEY = 'devkey';
 process.env.LIVEKIT_API_SECRET = 'secretsecretsecretsecretsecret32';
 process.env.LIVEKIT_URL = 'ws://localhost:7880';
 
-let mongo, server, io, BASE, API, models, group, coachDoc, groupEvent, individualEvent;
+let server, io, BASE, API, repos, group, coachDoc, groupEvent, individualEvent;
 const users = {};
 const sockets = [];
 
@@ -61,8 +62,7 @@ const webhook = async (eventObj, auth) => {
 };
 
 test.before(async () => {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await db.setup();
 
     const app = express();
     app.use(express.json());
@@ -76,17 +76,17 @@ test.before(async () => {
     BASE = `http://127.0.0.1:${port}`;
     API = `${BASE}/api/v2`;
 
-    models = {
-        User: require('../../v2/models/User'),
-        Coach: require('../../v2/models/Coach'),
-        Group: require('../../v2/models/Group'),
-        Schedule: require('../../v2/models/Schedule'),
-        ClassroomSession: require('../../v2/models/ClassroomSession'),
+    repos = {
+        user: require('../../v2/repositories/user.repo'),
+        coach: require('../../v2/repositories/coach.repo'),
+        group: require('../../v2/repositories/group.repo'),
+        schedule: require('../../v2/repositories/schedule.repo'),
+        session: require('../../v2/repositories/classroomSession.repo'),
     };
-    await Promise.all(Object.values(models).map((m) => m.syncIndexes()));
 
     const mk = async (name, roles) => {
-        const u = await models.User.create({ firstName: name, lastName: 'Test', email: `${name.toLowerCase()}@school.io`, password: 'secret123', roles, sessionTokenVersion: 1 });
+        const u = await repos.user.create({ firstName: name, lastName: 'Test', email: `${name.toLowerCase()}@school.io`, password: 'secret123', roles });
+        await repos.user.incrementSessionTokenVersion(u._id); // sessionTokenVersion: 1 (токен с 0 — «отозванный»)
         users[name] = { u, id: String(u._id), token: jwt.sign({ id: u._id, roles, sessionTokenVersion: 1 }, process.env.JWT_SECRET, { expiresIn: '1h' }) };
     };
     await mk('Coach', ['USER', 'COACH']);
@@ -95,19 +95,19 @@ test.before(async () => {
     await mk('Stranger', ['USER']);
     await mk('Admin', ['USER', 'ADMIN']);
 
-    coachDoc = await models.Coach.create({ user: users.Coach.u._id });
-    group = await models.Group.create({
+    coachDoc = await repos.coach.upsertByUser(users.Coach.u._id);
+    group = await repos.group.create({
         name: 'Группа А',
         coach: coachDoc._id,
         members: [users.Student.u._id, users.Student2.u._id],
         status: 'active',
     });
     // Событие расписания — точка входа в урок: групповое (refId=group) и индивидуальное (для негатива)
-    groupEvent = await models.Schedule.create({
+    groupEvent = await repos.schedule.create({
         title: 'Занятие группы А', date: new Date('2026-10-22T18:00:00Z'), durationMinutes: 60,
         coach: coachDoc._id, context: { type: 'group', refId: group._id },
     });
-    individualEvent = await models.Schedule.create({
+    individualEvent = await repos.schedule.create({
         title: 'Индивидуальное', date: new Date('2026-10-22T19:00:00Z'),
         coach: coachDoc._id, context: { type: 'individual', refId: users.Student.u._id },
     });
@@ -117,8 +117,7 @@ test.after(async () => {
     sockets.forEach((s) => s.close());
     io.close();
     await new Promise((resolve) => server.close(resolve));
-    await mongoose.disconnect();
-    await mongo.stop();
+    await db.teardown();
 });
 
 // --- REST: выдача LiveKit-токена ---
@@ -140,7 +139,7 @@ test('token: роль по отношению к группе — coach/student/
 
     assert.equal((await call('POST', `/classrooms/${group._id}/token`)).status, 401, 'без токена');
     assert.equal((await call('POST', '/classrooms/not-an-id/token', 'Coach')).status, 400);
-    assert.equal((await call('POST', `/classrooms/${new mongoose.Types.ObjectId()}/token`, 'Coach')).data.code, 'CLASSROOM_NOT_FOUND');
+    assert.equal((await call('POST', `/classrooms/${newId()}/token`, 'Coach')).data.code, 'CLASSROOM_NOT_FOUND');
 
     // Индивидуальная комната 1-на-1: roomId = lesson-<eventId>
     const indRoom = `lesson-${individualEvent._id}`;
@@ -311,13 +310,13 @@ test('from-schedule: вход создаёт одну live-сессию (иде�
     assert.equal(coach.data.sessionId, student.data.sessionId, 'одно событие — одна live-сессия');
     // Повторный вход ученика не плодит записи присутствия
     await call('POST', url, 'Student');
-    const session = await models.ClassroomSession.findById(student.data.sessionId).lean();
+    const session = await repos.session.findById(student.data.sessionId);
     assert.equal(session.attendance.length, 2, 'ровно две записи присутствия: тренер и ученик');
     assert.deepEqual([...session.attendance.map((a) => a.role)].sort(), ['coach', 'student']);
 
     // Негативы (групповое событие)
     assert.equal((await call('POST', url, 'Stranger')).data.code, 'NOT_A_CLASSROOM_PARTICIPANT');
-    assert.equal((await call('POST', `/classrooms/from-schedule/${new mongoose.Types.ObjectId()}`, 'Coach')).data.code, 'EVENT_NOT_FOUND');
+    assert.equal((await call('POST', `/classrooms/from-schedule/${newId()}`, 'Coach')).data.code, 'EVENT_NOT_FOUND');
     assert.equal((await call('POST', '/classrooms/from-schedule/bad-id', 'Coach')).status, 400);
     assert.equal((await call('POST', url)).status, 401);
 
@@ -347,7 +346,7 @@ test('end-session: только тренер/админ; идемпотентн�
     assert.equal(ended.data.status, 'ended');
     assert.ok(ended.data.endedAt);
 
-    const stored = await models.ClassroomSession.findById(sessionId).lean();
+    const stored = await repos.session.findById(sessionId);
     assert.ok(stored.attendance.every((a) => a.leftAt), 'у всех участников проставлен выход');
 
     // Идемпотентно: повторное завершение не падает и не меняет endedAt
@@ -355,15 +354,15 @@ test('end-session: только тренер/админ; идемпотентн�
     assert.equal(again.data.status, 'ended');
     assert.equal(new Date(again.data.endedAt).getTime(), new Date(ended.data.endedAt).getTime());
 
-    assert.equal((await call('POST', `/classrooms/sessions/${new mongoose.Types.ObjectId()}/end`, 'Coach')).data.code, 'SESSION_NOT_FOUND');
+    assert.equal((await call('POST', `/classrooms/sessions/${newId()}/end`, 'Coach')).data.code, 'SESSION_NOT_FOUND');
 });
 
 test('from-schedule: после завершения вход создаёт НОВУЮ сессию; история группы — свежие первыми', async () => {
     // Предыдущий тест завершил сессию события groupEvent → новый вход начинает новую
     const fresh = await call('POST', `/classrooms/from-schedule/${groupEvent._id}`, 'Coach');
-    const live = await models.ClassroomSession.find({ group: group._id, status: 'live' }).lean();
+    const live = await db.prisma.classroomSession.findMany({ where: { groupId: String(group._id), status: 'live' } });
     assert.equal(live.length, 1, 'ровно одна живая сессия');
-    assert.equal(String(live[0]._id), fresh.data.sessionId);
+    assert.equal(String(live[0].id), fresh.data.sessionId);
 
     const history = await call('GET', `/classrooms/${group._id}/sessions`, 'Student');
     assert.equal(history.status, 200);
@@ -393,8 +392,8 @@ test('webhook: подпись обязательна; событие вне кл
 
 test('webhook: join/left/room_finished обновляют посещаемость активной сессии', async () => {
     // Изолированная группа и своё событие расписания — чтобы не пересекаться с сессиями прошлых тестов
-    const gw = await models.Group.create({ name: 'Группа W', coach: coachDoc._id, members: [users.Student.u._id, users.Student2.u._id], status: 'active' });
-    const ev = await models.Schedule.create({ title: 'W', date: new Date('2026-10-23T10:00:00Z'), coach: coachDoc._id, context: { type: 'group', refId: gw._id } });
+    const gw = await repos.group.create({ name: 'Группа W', coach: coachDoc._id, members: [users.Student.u._id, users.Student2.u._id], status: 'active' });
+    const ev = await repos.schedule.create({ title: 'W', date: new Date('2026-10-23T10:00:00Z'), coach: coachDoc._id, context: { type: 'group', refId: gw._id } });
     const entered = await call('POST', `/classrooms/from-schedule/${ev._id}`, 'Coach'); // live-сессия + присутствие тренера
     const sessionId = entered.data.sessionId;
     const room = `classroom-${gw._id}`;
@@ -405,7 +404,7 @@ test('webhook: join/left/room_finished обновляют посещаемост
     // Повторный join тренера (он уже есть из from-schedule) не плодит запись
     await webhook({ event: 'participant_joined', room: { name: room }, participant: { identity: users.Coach.id, metadata: JSON.stringify({ role: 'coach' }) } });
 
-    let s = await models.ClassroomSession.findById(sessionId).lean();
+    let s = await repos.session.findById(sessionId);
     assert.equal(s.attendance.length, 2, 'тренер (из from-schedule) + ученик (из вебхука)');
     const student = s.attendance.find((a) => String(a.user) === users.Student.id);
     assert.equal(student.role, 'student');
@@ -413,13 +412,13 @@ test('webhook: join/left/room_finished обновляют посещаемост
 
     // Ученик вышел → проставлен leftAt, сессия ещё live
     assert.equal((await webhook({ event: 'participant_left', room: { name: room }, participant: { identity: users.Student.id } })).data.ok, 'left');
-    s = await models.ClassroomSession.findById(sessionId).lean();
+    s = await repos.session.findById(sessionId);
     assert.ok(s.attendance.find((a) => String(a.user) === users.Student.id).leftAt, 'выход ученика зафиксирован');
     assert.equal(s.status, 'live');
 
     // Комната закрыта → сессия завершена, у всех проставлен выход
     assert.equal((await webhook({ event: 'room_finished', room: { name: room } })).data.ok, 'finished');
-    s = await models.ClassroomSession.findById(sessionId).lean();
+    s = await repos.session.findById(sessionId);
     assert.equal(s.status, 'ended');
     assert.ok(s.endedAt);
     assert.ok(s.attendance.every((a) => a.leftAt), 'выход проставлен всем участникам');

@@ -5,14 +5,14 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const express = require('express');
-const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const db = require('../helpers/pgTestDb');
+const { newId } = require('../../v2/lib/id');
 
 process.env.JWT_SECRET = 'integration-test-secret';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_dummy';
 
-let mongo, server, API, models;
+let server, API, repos;
 const users = {};
 const course = {};
 let annaCoach, borisCoach, group;
@@ -30,8 +30,7 @@ const call = async (method, url, who, body) => {
 const idsOf = (data) => (data || []).map((c) => String(c._id)).sort();
 
 test.before(async () => {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await db.setup();
     const app = express();
     app.use(express.json());
     app.use((req, res, next) => { req.t = (k) => k; req.language = 'en'; next(); });
@@ -41,17 +40,16 @@ test.before(async () => {
     const port = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
     API = `http://127.0.0.1:${port}/api/v2`;
 
-    models = {
-        User: require('../../v2/models/User'),
-        Coach: require('../../v2/models/Coach'),
-        Course: require('../../v2/models/Course'),
-        Group: require('../../v2/models/Group'),
+    repos = {
+        user: require('../../v2/repositories/user.repo'),
+        coach: require('../../v2/repositories/coach.repo'),
+        course: require('../../v2/repositories/course.repo'),
+        group: require('../../v2/repositories/group.repo'),
     };
-    await Promise.all(Object.values(models).map((m) => m.syncIndexes()));
 
     const mk = async (key, roles) => {
-        const u = await models.User.create({ firstName: key, lastName: 'T', email: `${key.toLowerCase()}@school.io`, password: 'secret123', roles, sessionTokenVersion: 1 });
-        users[key] = { u, id: String(u._id), token: jwt.sign({ id: u._id, roles, sessionTokenVersion: 1 }, process.env.JWT_SECRET, { expiresIn: '1h' }) };
+        const u = await repos.user.create({ firstName: key, lastName: 'T', email: `${key.toLowerCase()}@school.io`, password: 'secret123', roles });
+        users[key] = { u, id: String(u._id), token: jwt.sign({ id: String(u._id), uuid: u.uuid, roles, sessionTokenVersion: 0 }, process.env.JWT_SECRET, { expiresIn: '1h' }) };
     };
     await mk('Anna', ['USER', 'COACH']);   // автор курсов
     await mk('Boris', ['USER', 'COACH']);  // посторонний тренер
@@ -60,13 +58,13 @@ test.before(async () => {
     await mk('Stud3', ['USER']);           // без доступа
     await mk('Admin', ['USER', 'ADMIN']);
 
-    annaCoach = await models.Coach.create({ user: users.Anna.u._id, isVerified: true, headline: { en: 'A' } });
-    borisCoach = await models.Coach.create({ user: users.Boris.u._id, isVerified: true, headline: { en: 'B' } });
+    annaCoach = await repos.coach.upsertByUser(users.Anna.id, { set: { isVerified: true, headline: { en: 'A' } } });
+    borisCoach = await repos.coach.upsertByUser(users.Boris.id, { set: { isVerified: true, headline: { en: 'B' } } });
 
-    group = await models.Group.create({ name: 'Grp', coach: annaCoach._id, members: [users.Stud2.u._id] });
+    group = await repos.group.create({ name: 'Grp', coach: annaCoach._id, members: [users.Stud2.id] });
 
     const mkCourse = async (key, extra) => {
-        const c = await models.Course.create({
+        const c = await repos.course.create({
             title: key, description: 'd', price: { amount: 0, currency: 'USD' },
             authors: [annaCoach._id], ...extra,
         });
@@ -75,34 +73,36 @@ test.before(async () => {
     };
     await mkCourse('public', { visibility: 'public' });
     await mkCourse('draft', { visibility: 'draft' });
-    await mkCourse('private', { visibility: 'private', allowedUsers: [users.Stud1.u._id] });
+    await mkCourse('private', { visibility: 'private', allowedUsers: [users.Stud1.id] });
     await mkCourse('group', { visibility: 'group', allowedGroups: [group._id] });
     await mkCourse('archived', { visibility: 'public', isArchived: true });
     // Приватный курс Бориса, куда персонально добавлена Anna (тренер, но не автор)
-    course.borisPrivate = await models.Course.create({
+    course.borisPrivate = await repos.course.create({
         title: 'borisPrivate', description: 'd', price: { amount: 0, currency: 'USD' },
-        authors: [borisCoach._id], visibility: 'private', allowedUsers: [users.Anna.u._id],
+        authors: [borisCoach._id], visibility: 'private', allowedUsers: [users.Anna.id],
     });
-    // Легаси-курс: нет поля visibility, но status === 'published' (вставляем в обход схемы)
-    const legacyRes = await models.Course.collection.insertOne({
-        title: 'legacy', description: 'd', price: { amount: 0, currency: 'USD' },
-        authors: [annaCoach._id], status: 'published', createdAt: new Date(0), updatedAt: new Date(0),
-    });
-    course.legacy = { _id: legacyRes.insertedId };
+    // Легаси-курс: status === 'published', visibility не задан. В PG колонка visibility NOT NULL
+    // (дефолт 'draft', миграция переносит отсутствующее поле как 'draft'), поэтому легаси-ветки
+    // «опубликован без visibility» больше нет: такой курс — черновик автора (виден автору и админу).
+    const legacyRow = await db.prisma.course.create({ data: {
+        id: newId(), title: 'legacy', description: 'd', priceAmount: 0, priceCurrency: 'USD',
+        authorIds: [annaCoach._id], status: 'published', createdAt: new Date(0),
+    } });
+    course.legacy = { _id: legacyRow.id };
 });
 
 test.after(async () => {
-    await mongoose.disconnect();
-    await mongo.stop();
-    await new Promise((r) => server.close(r));
+    if (server) await new Promise((r) => server.close(r));
+    await db.teardown();
 });
 
 // ---------------------- GET /courses (каталог) ----------------------
 
-test('гость видит только публичные и легаси-опубликованные (без draft/private/group/archived)', async () => {
+test('гость видит только публичные (без draft/private/group/archived и без легаси status=published)', async () => {
     const { status, data } = await call('GET', '/courses?limit=100');
     assert.equal(status, 200);
-    assert.deepEqual(idsOf(data.data), [String(course.public._id), String(course.legacy._id)].sort());
+    // PG: легаси-курс без visibility = 'draft' → гостю не виден (раньше в Mongo был виден по status)
+    assert.deepEqual(idsOf(data.data), [String(course.public._id)]);
 });
 
 test('админ видит все курсы', async () => {
@@ -150,9 +150,9 @@ test('ученик в группе видит публичные + группо�
     assert.ok(!ids.includes(String(course.private._id)));
 });
 
-test('ученик без доступа видит только публичные/легаси', async () => {
+test('ученик без доступа видит только публичные (легаси-курс в PG — черновик)', async () => {
     const { data } = await call('GET', '/courses?limit=100', 'Stud3');
-    assert.deepEqual(idsOf(data.data), [String(course.public._id), String(course.legacy._id)].sort());
+    assert.deepEqual(idsOf(data.data), [String(course.public._id)]);
 });
 
 // ---------------------- GET /courses/:id (прямой доступ) ----------------------
@@ -184,7 +184,7 @@ test('админ: черновик — 200', async () => {
 });
 
 test('несуществующий курс — 404, кривой id — 400', async () => {
-    const fakeId = new mongoose.Types.ObjectId();
+    const fakeId = newId();
     const notFound = await call('GET', `/courses/${fakeId}`, 'Admin');
     assert.equal(notFound.status, 404);
     const bad = await call('GET', '/courses/not-an-id', 'Admin');

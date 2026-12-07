@@ -4,14 +4,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const express = require('express');
-const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const db = require('../helpers/pgTestDb');
 
 process.env.JWT_SECRET = 'integration-test-secret';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_dummy';
 
-let mongo, server, API, models;
+let server, API, repos;
 const users = {};
 const book = {};
 let group;
@@ -27,8 +26,7 @@ const call = async (method, url, who, body) => {
 const titlesOf = (data) => (data || []).map((b) => b.title).sort();
 
 test.before(async () => {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await db.setup();
     const app = express();
     app.use(express.json());
     app.use((req, res, next) => { req.t = (k) => k; req.language = 'en'; next(); });
@@ -38,27 +36,27 @@ test.before(async () => {
     const port = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
     API = `http://127.0.0.1:${port}/api/v2`;
 
-    models = {
-        User: require('../../v2/models/User'),
-        Coach: require('../../v2/models/Coach'),
-        Group: require('../../v2/models/Group'),
-        PuzzleBook: require('../../v2/models/PuzzleBook'),
+    repos = {
+        user: require('../../v2/repositories/user.repo'),
+        coach: require('../../v2/repositories/coach.repo'),
+        group: require('../../v2/repositories/group.repo'),
+        puzzleBook: require('../../v2/repositories/puzzleBook.repo'),
     };
     const mk = async (key, roles) => {
-        const u = await models.User.create({ firstName: key, lastName: 'T', email: `${key.toLowerCase()}@school.io`, password: 'secret123', roles, sessionTokenVersion: 1 });
-        users[key] = { u, id: String(u._id), token: jwt.sign({ id: u._id, roles, sessionTokenVersion: 1 }, process.env.JWT_SECRET, { expiresIn: '1h' }) };
+        const u = await repos.user.create({ firstName: key, lastName: 'T', email: `${key.toLowerCase()}@school.io`, password: 'secret123', roles });
+        users[key] = { u, id: String(u._id), token: jwt.sign({ id: u._id, roles, sessionTokenVersion: 0 }, process.env.JWT_SECRET, { expiresIn: '1h' }) };
     };
     await mk('Coach', ['USER', 'COACH']);
     await mk('Stud1', ['USER']);  // allowedUsers приватного
     await mk('Stud2', ['USER']);  // участник группы
     await mk('Stud3', ['USER']);  // без доступа
 
-    const coach = await models.Coach.create({ user: users.Coach.u._id, isVerified: true, headline: { en: 'C' } });
-    group = await models.Group.create({ name: 'G', coach: coach._id, members: [users.Stud2.u._id] });
+    const coach = await repos.coach.upsertByUser(users.Coach.u._id, { set: { isVerified: true, headline: { en: 'C' } } });
+    group = await repos.group.create({ name: 'G', coach: coach._id, members: [users.Stud2.u._id] });
 
     const ex = () => ([{ title: 'Ex', fen: '8/8/8/8/8/8/8/K6k w - - 0 1', solution: '' }]);
     const mkBook = async (key, extra) => {
-        book[key] = await models.PuzzleBook.create({ title: key, createdBy: users.Coach.u._id, exercises: ex(), ...extra });
+        book[key] = await repos.puzzleBook.create({ title: key, createdBy: users.Coach.u._id, exercises: ex(), ...extra });
     };
     await mkBook('pub', { status: 'published', visibility: 'public' });
     await mkBook('legacyPub', { status: 'published' });                 // visibility=draft по умолчанию => старое правило
@@ -69,9 +67,8 @@ test.before(async () => {
 });
 
 test.after(async () => {
-    await mongoose.disconnect();
-    await mongo.stop();
     await new Promise((r) => server.close(r));
+    await db.teardown();
 });
 
 test('ученик без доступа видит только публичные/легаси', async () => {

@@ -3,14 +3,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const express = require('express');
-const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const db = require('../helpers/pgTestDb');
 
 process.env.JWT_SECRET = 'integration-test-secret';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_dummy';
 
-let mongo, server, API, models;
+let server, API, repos;
 const users = {};
 let book, exId;
 
@@ -24,8 +23,7 @@ const call = async (method, url, who, body) => {
 };
 
 test.before(async () => {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await db.setup();
     const app = express();
     app.use(express.json());
     app.use((req, res, next) => { req.t = (k) => k; req.language = 'en'; next(); });
@@ -35,18 +33,18 @@ test.before(async () => {
     const port = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
     API = `http://127.0.0.1:${port}/api/v2`;
 
-    models = {
-        User: require('../../v2/models/User'),
-        PuzzleBook: require('../../v2/models/PuzzleBook'),
+    repos = {
+        user: require('../../v2/repositories/user.repo'),
+        puzzleBook: require('../../v2/repositories/puzzleBook.repo'),
     };
     const mk = async (key, roles) => {
-        const u = await models.User.create({ firstName: key, lastName: 'T', email: `${key.toLowerCase()}@school.io`, password: 'secret123', roles, sessionTokenVersion: 1 });
-        users[key] = { u, id: String(u._id), token: jwt.sign({ id: u._id, roles, sessionTokenVersion: 1 }, process.env.JWT_SECRET, { expiresIn: '1h' }) };
+        const u = await repos.user.create({ firstName: key, lastName: 'T', email: `${key.toLowerCase()}@school.io`, password: 'secret123', roles });
+        users[key] = { u, id: String(u._id), token: jwt.sign({ id: u._id, roles, sessionTokenVersion: 0 }, process.env.JWT_SECRET, { expiresIn: '1h' }) };
     };
     await mk('Coach', ['USER', 'COACH']);
     await mk('Stud', ['USER']);
 
-    book = await models.PuzzleBook.create({
+    book = await repos.puzzleBook.create({
         title: 'B', createdBy: users.Coach.u._id, status: 'published',
         exercises: [{ title: 'Ex', fen: '8/8/8/8/8/8/8/K6k w - - 0 1', solution: '', rating: 1500 }],
     });
@@ -54,9 +52,8 @@ test.before(async () => {
 });
 
 test.after(async () => {
-    await mongoose.disconnect();
-    await mongo.stop();
     await new Promise((r) => server.close(r));
+    await db.teardown();
 });
 
 test('успешная попытка: ученик растёт, задача падает, значения персистятся', async () => {
@@ -71,23 +68,23 @@ test('успешная попытка: ученик растёт, задача �
     assert.equal(data.data.rating.puzzleRating, 1488);
 
     // Персист в БД
-    const u = await models.User.findById(users.Stud.id).select('puzzleRating puzzleRatingGames');
+    const u = await repos.user.findPuzzleRating(users.Stud.id);
     assert.equal(u.puzzleRating, 1516);
     assert.equal(u.puzzleRatingGames, 1);
-    const b = await models.PuzzleBook.findById(book._id).select('exercises.rating exercises.ratingAttempts');
+    const b = await repos.puzzleBook.findById(book._id);
     assert.equal(b.exercises[0].rating, 1488);
     assert.equal(b.exercises[0].ratingAttempts, 1);
 });
 
 test('подсказка/ошибка не считаются успехом → ученик падает, задача растёт', async () => {
-    const before = await models.User.findById(users.Stud.id).select('puzzleRating');
+    const before = await repos.user.findPuzzleRating(users.Stud.id);
     const { data } = await call('POST', `/puzzle-books/${book._id}/attempts`, 'Stud', {
         exerciseId: exId, solved: true, usedHint: true, attemptsCount: 0,
     });
     assert.equal(data.data.rating.success, false);
     assert.ok(data.data.rating.userDelta < 0);
     assert.ok(data.data.rating.puzzleDelta > 0);
-    const after = await models.User.findById(users.Stud.id).select('puzzleRating');
+    const after = await repos.user.findPuzzleRating(users.Stud.id);
     assert.ok(after.puzzleRating < before.puzzleRating);
 });
 

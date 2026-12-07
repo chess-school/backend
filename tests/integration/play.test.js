@@ -4,16 +4,17 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const express = require('express');
-const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const { Server } = require('socket.io');
 const { io: connect } = require('socket.io-client');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const db = require('../helpers/pgTestDb');
 
+// pgTestDb подгружает .env (там REDIS_URL) — партии гоняем в некластерном режиме, как и раньше
+delete process.env.REDIS_URL;
 process.env.JWT_SECRET = 'integration-test-secret';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_dummy';
 
-let mongo, server, io, BASE, API, LiveGame, User;
+let server, io, BASE, API, userRepo;
 const users = {};
 const sockets = [];
 
@@ -38,8 +39,7 @@ const next = (s, event, ms = 3000) => new Promise((resolve, reject) => {
 });
 
 test.before(async () => {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await db.setup();
     const app = express();
     app.use(express.json());
     app.use((req, res, next2) => { req.t = (k) => k; next2(); });
@@ -51,11 +51,10 @@ test.before(async () => {
     const port = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
     BASE = `http://127.0.0.1:${port}`;
     API = `${BASE}/api/v2`;
-    LiveGame = require('../../v2/models/LiveGame');
-    User = require('../../v2/models/User');
-    await Promise.all([LiveGame.syncIndexes(), User.syncIndexes()]);
+    userRepo = require('../../v2/repositories/user.repo');
     for (const key of ['Alice', 'Bob', 'Carol', 'Dave', 'Erin']) {
-        const u = await User.create({ firstName: key, lastName: 'Player', email: `${key.toLowerCase()}@play.io`, password: 'secret123', sessionTokenVersion: 1 });
+        const u = await userRepo.create({ firstName: key, lastName: 'Player', email: `${key.toLowerCase()}@play.io`, password: 'secret123' });
+        await userRepo.incrementSessionTokenVersion(u._id); // sessionTokenVersion: 1
         users[key] = { u, id: String(u._id), token: jwt.sign({ id: u._id, roles: ['USER'], sessionTokenVersion: 1 }, process.env.JWT_SECRET, { expiresIn: '1h' }) };
     }
 });
@@ -66,8 +65,7 @@ test.after(async () => {
     require('../../v2/services/play/matchmaking').getMatchmaking().stop();
     io.close();
     await new Promise((resolve) => server.close(resolve));
-    await mongoose.disconnect();
-    await mongo.stop();
+    await db.teardown();
 });
 
 test('вызов: валидация контроля, ссылка, принятие (цвет создателя), повторное и своё принятие', async () => {
@@ -101,7 +99,7 @@ test('вызов: валидация контроля, ссылка, приня�
 });
 
 test('лобби: открытый вызов виден всем; диапазон рейтинга; отзыв; лимит открытых вызовов', async () => {
-    await User.updateOne({ _id: users.Erin.u._id }, { $set: { 'ratings.blitz.rating': 2100 } });
+    await db.prisma.user.update({ where: { id: users.Erin.id }, data: { blitzRating: 2100 } });
     const open = (await call('POST', '/play/challenges', 'Carol', { minutes: 3, increment: 2, rated: true, isPrivate: false, ratingRange: 200 })).data.data;
     const lobby = (await call('GET', '/play/challenges', 'Dave')).data.data;
     assert.ok(lobby.some((c) => c._id === open._id && !c.mine && c.creator.rating === 1500));

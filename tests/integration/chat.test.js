@@ -1,19 +1,20 @@
 // Integration: личные сообщения тренер ↔ ученик — REST /api/v2/chat и socket.io namespace /chat
-// на настоящих роутах и authV2 поверх in-memory MongoDB.
+// на настоящих роутах и authV2 поверх PostgreSQL (своя схема на файл).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const express = require('express');
-const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const { Server } = require('socket.io');
 const { io: connect } = require('socket.io-client');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const db = require('../helpers/pgTestDb');
+const { newId } = require('../../v2/lib/id');
 
+delete process.env.REDIS_URL; // pgTestDb подгружает .env; как и раньше — без Redis
 process.env.JWT_SECRET = 'integration-test-secret';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_dummy';
 
-let mongo, server, io, BASE, API, models;
+let server, io, BASE, API, repos;
 const users = {};
 const sockets = [];
 
@@ -40,10 +41,15 @@ const nextEvent = (s, event, ms = 3000) => new Promise((resolve, reject) => {
     s.once(event, (payload) => { clearTimeout(timer); resolve(payload); });
 });
 const emitAck = (s, event, payload) => new Promise((resolve) => s.emit(event, payload, resolve));
+/** Пользователь с sessionTokenVersion = 1 (токен с версией 0 — «отозванный») */
+const mkUser = async (name, roles) => {
+    const u = await repos.user.create({ firstName: name, lastName: 'Test', email: `${name.toLowerCase()}@school.io`, password: 'secret123', roles });
+    await repos.user.incrementSessionTokenVersion(u._id);
+    return u;
+};
 
 test.before(async () => {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await db.setup();
 
     const app = express();
     app.use(express.json());
@@ -57,17 +63,14 @@ test.before(async () => {
     BASE = `http://127.0.0.1:${port}`;
     API = `${BASE}/api/v2`;
 
-    models = {
-        User: require('../../v2/models/User'),
-        Coach: require('../../v2/models/Coach'),
-        TrainingContract: require('../../v2/models/TrainingContract'),
-        ChatRoom: require('../../v2/models/ChatRoom'),
-        ChatMessage: require('../../v2/models/ChatMessage'),
+    repos = {
+        user: require('../../v2/repositories/user.repo'),
+        coach: require('../../v2/repositories/coach.repo'),
+        contract: require('../../v2/repositories/trainingContract.repo'),
     };
-    await Promise.all(Object.values(models).map((m) => m.syncIndexes()));
 
     const mk = async (name, roles) => {
-        const u = await models.User.create({ firstName: name, lastName: 'Test', email: `${name.toLowerCase()}@school.io`, password: 'secret123', roles, sessionTokenVersion: 1 });
+        const u = await mkUser(name, roles);
         users[name] = { u, id: String(u._id), token: jwt.sign({ id: u._id, roles, sessionTokenVersion: 1 }, process.env.JWT_SECRET, { expiresIn: '1h' }) };
     };
     await mk('Coach', ['USER', 'COACH']);
@@ -77,23 +80,20 @@ test.before(async () => {
     await mk('Stranger', ['USER']);
     await mk('Admin', ['USER', 'ADMIN']);
 
-    const coach = await models.Coach.create({ user: users.Coach.u._id });
-    const otherCoach = await models.Coach.create({ user: users.OtherCoach.u._id });
-    // Записи на курс — без валидации схемы (цены/курс тут не важны), как их видит модуль students
-    const contract = (student, coachId, status) => ({ student, coach: coachId, course: new mongoose.Types.ObjectId(), status, createdAt: new Date() });
-    await models.TrainingContract.collection.insertMany([
-        contract(users.Student.u._id, coach._id, 'active'),
-        contract(users.Cancelled.u._id, coach._id, 'cancelled'),
-        contract(users.Stranger.u._id, otherCoach._id, 'active'),
-    ]);
+    const coach = await repos.coach.upsertByUser(users.Coach.u._id);
+    const otherCoach = await repos.coach.upsertByUser(users.OtherCoach.u._id);
+    // Записи на курс (цены/курс тут не важны), как их видит модуль students
+    const contract = (student, coachId, status) => repos.contract.create({ student, coach: coachId, course: newId(), status });
+    await contract(users.Student.u._id, coach._id, 'active');
+    await contract(users.Cancelled.u._id, coach._id, 'cancelled');
+    await contract(users.Stranger.u._id, otherCoach._id, 'active');
 });
 
 test.after(async () => {
     sockets.forEach((s) => s.close());
     io.close();
     await new Promise((resolve) => server.close(resolve));
-    await mongoose.disconnect();
-    await mongo.stop();
+    await db.teardown();
 });
 
 let room;
@@ -119,7 +119,7 @@ test('создание комнаты: только пара тренер–уч
     assert.equal((await call('POST', '/chat/rooms', 'Coach', { userId: users.Stranger.id })).status, 403, 'чужой ученик');
     assert.equal((await call('POST', '/chat/rooms', 'Student', { userId: users.Student.id })).data.code, 'CHAT_WITH_SELF');
     assert.equal((await call('POST', '/chat/rooms', 'Student', { userId: 'nope' })).status, 422);
-    assert.equal((await call('POST', '/chat/rooms', 'Student', { userId: new mongoose.Types.ObjectId().toString() })).status, 404);
+    assert.equal((await call('POST', '/chat/rooms', 'Student', { userId: newId() })).status, 404);
 
     const first = await call('POST', '/chat/rooms', 'Student', { userId: users.Coach.id });
     assert.equal(first.status, 201);
@@ -142,7 +142,7 @@ test('создание комнаты: только пара тренер–уч
 
     const admin = await call('POST', '/chat/rooms', 'Admin', { userId: users.Stranger.id });
     assert.equal(admin.status, 201, 'админ пишет любому');
-    assert.equal(await models.ChatRoom.countDocuments(), 3);
+    assert.equal(await db.prisma.chatRoom.count(), 3);
 });
 
 test('сообщения: валидация, пагинация курсором, порядок, дедупликация по clientId', async () => {
@@ -229,7 +229,7 @@ test('socket: сообщение доходит до собеседника, typ
     assert.equal(got.message.text, 'Через сокет');
     assert.equal((await incomingTab2).message._id, got.message._id, 'во все вкладки');
     assert.equal((await echo).message.clientId, 'sock-1', 'отправитель получает эхо с clientId');
-    assert.ok(await models.ChatMessage.exists({ _id: ack.data._id }), 'записано в БД');
+    assert.ok(await db.prisma.chatMessage.findUnique({ where: { id: String(ack.data._id) } }), 'записано в БД');
 
     // REST тоже рассылает
     const viaRest = nextEvent(student, 'message:new');
@@ -254,18 +254,16 @@ test('socket: сообщение доходит до собеседника, typ
 });
 
 test('после отмены записи история видна, но писать в комнату нельзя (403)', async () => {
-    const coach = await models.Coach.findOne({ user: users.Coach.u._id }).lean();
-    const u = await models.User.create({ firstName: 'Leaving', lastName: 'Test', email: 'leaving@school.io', password: 'secret123', roles: ['USER'], sessionTokenVersion: 1 });
+    const coach = await repos.coach.findByUser(users.Coach.u._id);
+    const u = await mkUser('Leaving', ['USER']);
     users.Leaving = { u, id: String(u._id), token: jwt.sign({ id: u._id, roles: ['USER'], sessionTokenVersion: 1 }, process.env.JWT_SECRET, { expiresIn: '1h' }) };
-    const { insertedIds } = await models.TrainingContract.collection.insertMany([
-        { student: u._id, coach: coach._id, course: new mongoose.Types.ObjectId(), status: 'active', createdAt: new Date() },
-    ]);
+    const enrollment = await repos.contract.create({ student: u._id, coach: coach._id, course: newId(), status: 'active' });
     const opened = await call('POST', '/chat/rooms', 'Leaving', { userId: users.Coach.id });
     assert.ok([200, 201].includes(opened.status), JSON.stringify(opened.data));
     const roomId = opened.data.data._id;
     assert.equal((await call('POST', `/chat/rooms/${roomId}/messages`, 'Leaving', { text: 'Спасибо за урок' })).status, 201);
 
-    await models.TrainingContract.collection.updateOne({ _id: insertedIds[0] }, { $set: { status: 'cancelled' } });
+    await db.prisma.trainingContract.update({ where: { id: enrollment._id }, data: { status: 'cancelled' } });
     for (const who of ['Leaving', 'Coach']) {
         const sent = await call('POST', `/chat/rooms/${roomId}/messages`, who, { text: 'ещё' });
         assert.equal(sent.status, 403);

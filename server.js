@@ -6,7 +6,6 @@ const http = require('http');
 require('dotenv').config({ override: true });
 const cors = require('cors');
 const helmet = require('helmet');
-const connectDB = require('./config/db');
 const i18nextMiddleware = require('./config/i18n');
 const initializeSocket = require('./sockets/game.sockets');
 const initializeChatSocket = require('./sockets/chat.sockets');
@@ -16,7 +15,6 @@ const { corsOptions } = require('./config/cors');
 const rateLimit = require('express-rate-limit');
 const dns = require('dns');
 dns.setServers(['8.8.8.8']);
-connectDB();
 
 const app = express();
 // За nginx-реверс-прокси: доверяем первому прокси, чтобы req.ip брался из X-Forwarded-For.
@@ -84,7 +82,6 @@ app.use('/api', publicRouter);
 
 
 
-app.use('/api', require('./routes'));
 app.use('/api/v2', require('./v2/routes'));
 // Ошибки до контроллеров v2 (битый JSON и т.п.) — тем же форматом { msg, code }, а не HTML-страницей Express
 app.use('/api/v2', require('./v2/middleware/errorHandlerV2').middleware);

@@ -1,5 +1,7 @@
 // Слой хранения live-сессий урока (v2 ClassroomSession) — PostgreSQL через Prisma.
-// attendance — Json-массив присутствий [{ user, role, joinedAt, lastSeenAt, leftAt }], правится RMW.
+// attendance — Json-массив присутствий [{ user, role, joinedAt, lastSeenAt, leftAt }].
+// Правится read-modify-write ПОД БЛОКИРОВКОЙ строки (SELECT … FOR UPDATE), иначе одновременные
+// входы (несколько учеников / процессы кластера / вебхук LiveKit) затирали бы записи друг друга.
 const prisma = require('../lib/prisma');
 const { newId } = require('../lib/id');
 
@@ -35,30 +37,41 @@ async function findById(sessionId) {
   return pgRowToDoc(await prisma().classroomSession.findUnique({ where: { id: s(sessionId) } }));
 }
 
+// Выполнить fn(row, tx) над строкой сессии, заблокированной до конца транзакции.
+async function withLockedSession(sessionId, fn) {
+  return prisma().$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM classroomsessions WHERE id = ${s(sessionId)} FOR UPDATE`;
+    const row = await tx.classroomSession.findUnique({ where: { id: s(sessionId) } });
+    if (!row) return null;
+    return fn(row, tx);
+  });
+}
+
 // Отметить присутствие: обновить свою запись или добавить новую (touch-or-push).
 async function joinAttendance(sessionId, userId, role, now) {
-  const row = await prisma().classroomSession.findUnique({ where: { id: s(sessionId) }, select: { attendance: true } });
-  if (!row) return;
-  const att = Array.isArray(row.attendance) ? row.attendance : [];
-  const i = att.findIndex((a) => String(a.user) === String(userId));
-  if (i >= 0) { att[i].lastSeenAt = now; att[i].leftAt = null; }
-  else att.push({ user: String(userId), role, joinedAt: now, lastSeenAt: now, leftAt: null });
-  await prisma().classroomSession.update({ where: { id: s(sessionId) }, data: { attendance: att } });
+  await withLockedSession(sessionId, async (row, tx) => {
+    const att = Array.isArray(row.attendance) ? row.attendance : [];
+    const i = att.findIndex((a) => String(a.user) === String(userId));
+    if (i >= 0) { att[i].lastSeenAt = now; att[i].leftAt = null; }
+    else att.push({ user: String(userId), role, joinedAt: now, lastSeenAt: now, leftAt: null });
+    await tx.classroomSession.update({ where: { id: row.id }, data: { attendance: att } });
+  });
 }
 
 async function markLeft(sessionId, userId, now) {
-  const row = await prisma().classroomSession.findUnique({ where: { id: s(sessionId) }, select: { attendance: true } });
-  if (!row) return;
-  const att = (row.attendance || []).map((a) => (String(a.user) === String(userId) ? { ...a, leftAt: now } : a));
-  await prisma().classroomSession.update({ where: { id: s(sessionId) }, data: { attendance: att } });
+  await withLockedSession(sessionId, async (row, tx) => {
+    const att = (row.attendance || []).map((a) => (String(a.user) === String(userId) ? { ...a, leftAt: now } : a));
+    await tx.classroomSession.update({ where: { id: row.id }, data: { attendance: att } });
+  });
 }
 
 // Завершить сессию: status=ended, endedAt, проставить leftAt всем без выхода. Идемпотентно.
 async function end(sessionId, now) {
-  const row = await prisma().classroomSession.findUnique({ where: { id: s(sessionId) } });
-  if (!row || row.status === 'ended') return pgRowToDoc(row);
-  const att = (row.attendance || []).map((a) => (a.leftAt ? a : { ...a, leftAt: now }));
-  return pgRowToDoc(await prisma().classroomSession.update({ where: { id: s(sessionId) }, data: { status: 'ended', endedAt: now, attendance: att } }));
+  return withLockedSession(sessionId, async (row, tx) => {
+    if (row.status === 'ended') return pgRowToDoc(row);
+    const att = (row.attendance || []).map((a) => (a.leftAt ? a : { ...a, leftAt: now }));
+    return pgRowToDoc(await tx.classroomSession.update({ where: { id: row.id }, data: { status: 'ended', endedAt: now, attendance: att } }));
+  });
 }
 
 async function listByGroup(groupId, limit = 100) {

@@ -541,7 +541,7 @@ erDiagram
 | 3 | `TrainingContract @@unique([studentId, courseId])` | Ученик не может повторно записаться на тот же курс (например, к другому тренеру или после `cancelled`/`completed`): нужно переиспользовать старую запись. |
 | 4 | `TrainingContract.packageSnapshot` фактически не заполняется | Репозиторий его пробрасывает, но в `enrollment.controller` только TODO-комментарий. Пакет занятий (`individualLessonsTotal`/`groupLessonsTotal`) нигде не учитывается. |
 | 5 | `ScheduleV2.status` без побочных эффектов | Статус меняется как обычное поле (`UPDATABLE_EVENT_FIELDS`): `completed`/`missed` не списывают занятия с контракта, не двигают прогресс и не закрывают `ClassroomSession`. |
-| 6 | `ClassroomSession.attendance` — JSON, правится read-modify-write | Возможны гонки при одновременных входах; посещаемость нельзя запросить SQL-ом (в дашборде клуба `metrics.attendance: null`). |
+| 6 | `ClassroomSession.attendance` — JSON, правится read-modify-write | Гонки при одновременных входах устранены блокировкой строки (`b6c7a3b`); посещаемость нельзя запросить SQL-ом (в дашборде клуба `metrics.attendance: null`). |
 | 7 | Нет уникальности «одна live-сессия на занятие» | `classroomSession.repo` ловит `P2002` при создании, но уникального (частичного) индекса по `scheduleId WHERE status='live'` в миграциях нет. При гонке появятся две live-сессии. |
 | 8 | Два параллельных чата | `ChatRoom/ChatMessage` и `ConversationV2/MessageV2` решают одну задачу; у `conversations` нет индекса по участникам. |
 | 9 | Дублирование рейтингов | Glicko-2 в колонках `User.*` и отдельный `PlayerV2.ratings` (JSON); источник истины для онлайн-партий — `User`. |

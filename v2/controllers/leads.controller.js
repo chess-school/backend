@@ -30,7 +30,9 @@ const createPublic = async (req, res) => {
   // Honeypot: скрытое поле `company` заполняется только ботами — делаем вид, что приняли.
   if (b.company) return res.status(200).json({ ok: true });
 
-  const ip = (req.headers['x-forwarded-for'] || req.ip || '').toString().split(',')[0].trim();
+  // req.ip учитывает trust proxy (server.js: 1 хоп — nginx). Сырой X-Forwarded-For подделывается клиентом,
+  // и по его первому значению антиспам обходился сменой заголовка.
+  const ip = String(req.ip || '');
   if (rateLimited(ip)) return res.status(429).json({ msg: 'Too many requests. Please try again later.', code: 'RATE_LIMITED' });
 
   const club = await clubRepo.findActiveBySlug(String(req.params.slug || '').toLowerCase());

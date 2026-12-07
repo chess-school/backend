@@ -5,7 +5,7 @@ const trainingContractRepo = require('../repositories/trainingContract.repo'); /
 const coachRepo = require('../repositories/coach.repo'); // шов coaching (mongo|pg по COACHING_DB)
 const groupRepo = require('../repositories/group.repo'); // шов tenant (mongo|pg по TENANT_DB)
 const { isNewContent, validateCourseContent, normalizeCourseContent } = require('../domain/courseContent'); // контент-конструктор (Фаза A)
-const mongoose = require('mongoose');
+const { isValidId } = require('../lib/id');
 
 const VISIBILITIES = ['draft', 'private', 'group', 'public'];
 
@@ -145,7 +145,7 @@ const updateCourse = async (req, res) => {
         updateData.modules = v.value;
     }
 
-    if (!mongoose.Types.ObjectId.isValid(courseId)) {
+    if (!isValidId(courseId)) {
         return res.status(400).json({ msg: 'Invalid course ID format' });
     }
 
@@ -222,7 +222,7 @@ const attachAuthors = async (courses) => {
 const getPublicCourses = async (req, res) => {
     const { courseId, page = 1, limit = 10, level, tag, language } = req.query;
 
-    if (courseId && !mongoose.Types.ObjectId.isValid(courseId)) {
+    if (courseId && !isValidId(courseId)) {
         return res.status(400).json({ msg: 'Invalid courseId format.' });
     }
 
@@ -261,7 +261,7 @@ const getPublicCourses = async (req, res) => {
  */
 const getCourseById = async (req, res) => {
     const { courseId } = req.params;
-    if (!mongoose.Types.ObjectId.isValid(courseId)) {
+    if (!isValidId(courseId)) {
         return res.status(400).json({ msg: 'Invalid course ID format' });
     }
 

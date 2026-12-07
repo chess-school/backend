@@ -1,9 +1,7 @@
 // Прогресс ученика по курсу-конструктору (Фаза A5). Одна строка = один пройденный блок.
-// Новая фича — ТОЛЬКО PostgreSQL (mongo-прошлого нет), поэтому без флага/швов mongo|pg.
-const mongoose = require('mongoose');
+// Хранение — PostgreSQL через Prisma.
 const prisma = require('../lib/prisma');
-
-const newId = () => new mongoose.Types.ObjectId().toString();
+const { newId } = require('../lib/id');
 
 /** Отметить блок пройденным. Идемпотентно по [courseId,studentId,blockId]; повтор не меняет completedAt. */
 async function markComplete(courseId, studentId, blockId, chapterId = null) {

@@ -1,15 +1,10 @@
-// Шов хранения клубов (v2 Club) — strangler MongoDB → PostgreSQL. Флаг TENANT_DB: 'mongo'|'pg'.
-// Отдаёт форму Mongo-дока Club: { _id, name, slug, city, logoUrl, brand:{primaryColor}, owner,
+// Слой хранения клубов (v2 Club) — PostgreSQL через Prisma.
+// Отдаёт форму прежнего Mongo-дока Club: { _id, name, slug, city, logoUrl, brand:{primaryColor}, owner,
 // plan, limits:{...}, status, billing:{...}, botConfig, createdAt, updatedAt }.
-const mongoose = require('mongoose');
-const ClubMongo = require('../models/Club');
+const prisma = require('../lib/prisma');
+const { newId } = require('../lib/id');
 
-const usePg = () => String(process.env.TENANT_DB || 'mongo').toLowerCase() === 'pg';
-let _prisma = null;
-const prisma = () => { if (!_prisma) { const { PrismaClient } = require('@prisma/client'); _prisma = require('../lib/prisma')(); } return _prisma; };
-const newId = () => new mongoose.Types.ObjectId().toString();
-
-// Лимиты тарифа (та же карта, что в v2/models/Club.js pre-save).
+// Лимиты тарифа: при создании клуба и при смене plan (если limits не переданы явно).
 const PLAN_LIMITS = {
   start: { maxStudents: 30, maxTrainers: 1, maxLessonSize: 8 },
   club: { maxStudents: 150, maxTrainers: 10, maxLessonSize: 30 },
@@ -34,7 +29,7 @@ const pgRowToDoc = (r) => r && {
   updatedAt: r.updatedAt,
 };
 
-// patch (форма Mongo-дока, в т.ч. вложенные brand/limits/billing) -> плоские PG-колонки.
+// patch (форма дока, в т.ч. вложенные brand/limits/billing) -> плоские PG-колонки.
 const pgData = (p) => {
   const d = {};
   if (p.name !== undefined) d.name = p.name;
@@ -60,58 +55,44 @@ const pgData = (p) => {
 };
 
 async function findById(id) {
-  if (usePg()) return pgRowToDoc(await prisma().club.findUnique({ where: { id: String(id) } })) || null;
-  return ClubMongo.findById(id).lean();
+  return pgRowToDoc(await prisma().club.findUnique({ where: { id: String(id) } })) || null;
 }
 
-// findOne({ slug, status:'active' }) — публичная витрина/окно входа.
+// { slug, status:'active' } — публичная витрина/окно входа.
 async function findActiveBySlug(slug) {
-  if (usePg()) return pgRowToDoc(await prisma().club.findFirst({ where: { slug: String(slug).toLowerCase(), status: 'active' } })) || null;
-  return ClubMongo.findOne({ slug: String(slug).toLowerCase(), status: 'active' }).lean();
+  return pgRowToDoc(await prisma().club.findFirst({ where: { slug: String(slug).toLowerCase(), status: 'active' } })) || null;
 }
 
-// findOne({ slug }) — ЛЮБОЙ статус (превью suspended-клуба владельцу/участнику).
+// { slug } — ЛЮБОЙ статус (превью suspended-клуба владельцу/участнику).
 async function findBySlug(slug) {
-  if (usePg()) return pgRowToDoc(await prisma().club.findUnique({ where: { slug: String(slug).toLowerCase() } })) || null;
-  return ClubMongo.findOne({ slug: String(slug).toLowerCase() }).lean();
+  return pgRowToDoc(await prisma().club.findUnique({ where: { slug: String(slug).toLowerCase() } })) || null;
 }
 
-// findOne({ _id, status:'active' }).
+// { _id, status:'active' }.
 async function findActiveById(id) {
-  if (usePg()) return pgRowToDoc(await prisma().club.findFirst({ where: { id: String(id), status: 'active' } })) || null;
-  return ClubMongo.findOne({ _id: id, status: 'active' }).lean();
+  return pgRowToDoc(await prisma().club.findFirst({ where: { id: String(id), status: 'active' } })) || null;
 }
 
 async function existsBySlug(slug) {
-  if (usePg()) return !!(await prisma().club.findUnique({ where: { slug: String(slug).toLowerCase() }, select: { id: true } }));
-  return !!(await ClubMongo.exists({ slug: String(slug).toLowerCase() }));
+  return !!(await prisma().club.findUnique({ where: { slug: String(slug).toLowerCase() }, select: { id: true } }));
 }
 
 async function create(data) {
-  if (usePg()) {
-    const plan = data.plan || 'start';
-    const limits = data.limits || limitsForPlan(plan);
-    const row = await prisma().club.create({ data: { id: newId(), ...pgData({ ...data, plan, limits }) } });
-    return pgRowToDoc(row);
-  }
-  return (await ClubMongo.create(data)).toObject();
+  const plan = data.plan || 'start';
+  const limits = data.limits || limitsForPlan(plan);
+  const row = await prisma().club.create({ data: { id: newId(), ...pgData({ ...data, plan, limits }) } });
+  return pgRowToDoc(row);
 }
 
-// updateById(id, patch) -> обновлённый док. При смене plan пересчитываем limits (как pre-save).
+// updateById(id, patch) -> обновлённый док | null. При смене plan пересчитываем limits.
 async function updateById(id, patch = {}) {
   const p = { ...patch };
   if (p.plan !== undefined && p.limits === undefined) p.limits = limitsForPlan(p.plan);
-  if (usePg()) {
-    try { return pgRowToDoc(await prisma().club.update({ where: { id: String(id) }, data: pgData(p) })); }
-    catch (e) { if (e.code === 'P2025') return null; throw e; }
-  }
-  const set = {};
-  if (p.brand && p.brand.primaryColor !== undefined) set['brand.primaryColor'] = p.brand.primaryColor;
-  for (const k of ['name', 'slug', 'city', 'logoUrl', 'owner', 'plan', 'status', 'limits', 'billing', 'botConfig']) if (p[k] !== undefined) set[k] = p[k];
-  return ClubMongo.findByIdAndUpdate(id, { $set: set }, { new: true }).lean();
+  try { return pgRowToDoc(await prisma().club.update({ where: { id: String(id) }, data: pgData(p) })); }
+  catch (e) { if (e.code === 'P2025') return null; throw e; }
 }
 
 module.exports = {
   findById, findActiveBySlug, findBySlug, findActiveById, existsBySlug, create, updateById,
-  limitsForPlan, PLAN_LIMITS, usePg, _pgRowToDoc: pgRowToDoc,
+  limitsForPlan, PLAN_LIMITS, _pgRowToDoc: pgRowToDoc,
 };

@@ -7,7 +7,7 @@
 
 require('dotenv').config();
 const mongoose = require('mongoose');
-const makeScriptPrisma = require('./_prismaClient');
+const makeScriptPrisma = require('../_prismaClient');
 
 const DRY = process.argv.includes('--dry');
 const BATCH = 500;
@@ -128,12 +128,12 @@ async function migrateCollection(Model, toRow, prismaDelegate, label) {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL не задан');
 
   await mongoose.connect(process.env.MONGO_URI);
-  const Club = require('../v2/models/Club');
-  const ClubMembership = require('../v2/models/ClubMembership');
-  const Group = require('../v2/models/Group');
-  const Player = require('../v2/models/Player'); // модель 'PlayerV2' → коллекция playerv2
-  const CoachApplication = require('../v2/models/CoachApplication');
-  const CoachRequest = require('../v2/models/CoachRequest');
+  const Club = require('./models/Club');
+  const ClubMembership = require('./models/ClubMembership');
+  const Group = require('./models/Group');
+  const Player = require('./models/Player'); // модель 'PlayerV2' → коллекция playerv2
+  const CoachApplication = require('./models/CoachApplication');
+  const CoachRequest = require('./models/CoachRequest');
   const prisma = makeScriptPrisma();
 
   await migrateCollection(Club, toClubRow, prisma.club, 'clubs');

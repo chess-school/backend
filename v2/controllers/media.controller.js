@@ -2,12 +2,12 @@
 //   POST   /api/v2/site/media          — загрузить изображение (персонал своего клуба)
 //   GET    /api/v2/site/media          — список медиа активного клуба
 //   DELETE /api/v2/site/media/:id      — удалить своё медиа
-//   GET    /api/v2/site/media/file/*   — ПУБЛИЧНАЯ отдача файла (драйвер mongo)
+//   GET    /api/v2/site/media/file/*   — ПУБЛИЧНАЯ отдача файла (драйвер db)
 //
 // Изоляция: list/delete всегда скоупятся по req.club (клуб B не видит и не удаляет медиа клуба A,
 // даже подставив чужой id — вернётся 404). Байты файлов публичны — это картинки сайта.
 
-const MediaAsset = require('../models/MediaAsset');
+const mediaRepo = require('../repositories/media.repo');
 const mediaService = require('../services/media.service');
 const storage = require('../services/storage');
 const { unprocessable, notFound } = require('../utils/apiError');
@@ -30,7 +30,7 @@ const listMedia = async (req, res) => {
 
 /** @route DELETE /api/v2/site/media/:id — удалить медиа своего клуба (файлы + запись). */
 const deleteMedia = async (req, res) => {
-    const asset = await MediaAsset.findOne({ _id: req.params.id, club: req.club }).lean();
+    const asset = await mediaRepo.findAssetInClub(req.params.id, req.club);
     if (!asset) throw notFound('Media not found.', 'MEDIA_NOT_FOUND');
     await mediaService.remove(asset);
     res.json({ data: { deleted: true, id: req.params.id } });
@@ -40,7 +40,7 @@ const deleteMedia = async (req, res) => {
 // иначе HTML/SVG, залитый под видом image/*, выполнил бы JS в origin приложения (stored XSS).
 const SERVEABLE_TYPES = new Set(['image/webp', 'image/png', 'image/jpeg', 'image/gif', 'image/avif']);
 
-/** @route GET /api/v2/site/media/file/* — отдать файл по ключу (драйвер mongo). ПУБЛИЧНО. */
+/** @route GET /api/v2/site/media/file/* — отдать файл по ключу (драйвер db). ПУБЛИЧНО. */
 const serveFile = async (req, res) => {
     const key = req.params[0];
     if (!key) return res.status(404).json({ msg: 'Not found.', code: 'MEDIA_NOT_FOUND' });

@@ -15,9 +15,9 @@
 require('dotenv').config();
 const mongoose = require('mongoose');
 
-const TestUser = require('../v2/models/User');
-const Club = require('../v2/models/Club');
-const ClubMembership = require('../v2/models/ClubMembership');
+const TestUser = require('./models/User');
+const Club = require('./models/Club');
+const ClubMembership = require('./models/ClubMembership');
 
 // tenant-коллекции: на них проставляем club. Используем .collection (нативный драйвер) —
 // корректные имена коллекций и обход strict-схемы (поле club добавляется в схемы отдельно).
@@ -26,7 +26,7 @@ const TENANT_MODELS = [
     'ClassroomSession', 'Payment', 'Coach', 'CoachApplication', 'CoachRequest',
     'TrainingContract', 'SavedGames',
 ].map((name) => {
-    try { return require(`../v2/models/${name}`); } catch { return null; }
+    try { return require(`./models/${name}`); } catch { return null; }
 }).filter(Boolean);
 
 const DEFAULT_CLUB = {

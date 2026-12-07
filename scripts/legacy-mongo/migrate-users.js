@@ -10,7 +10,7 @@
 
 require('dotenv').config();
 const mongoose = require('mongoose');
-const makeScriptPrisma = require('./_prismaClient');
+const makeScriptPrisma = require('../_prismaClient');
 
 const DRY = process.argv.includes('--dry');
 const BATCH = 1000;
@@ -54,7 +54,7 @@ const toPgRow = (d) => ({
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL не задан');
 
   await mongoose.connect(process.env.MONGO_URI);
-  const User = require('../v2/models/User');
+  const User = require('./models/User');
   const prisma = makeScriptPrisma();
 
   const total = await User.countDocuments();

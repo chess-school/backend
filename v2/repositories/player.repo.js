@@ -1,13 +1,8 @@
-// Шов хранения игровых профилей (v2 модель 'PlayerV2', коллекция playerv2) — strangler Mongo→PG.
-// Флаг TENANT_DB. Рейтинги быстрых партий (отдельно от User.ratings Glicko-2). Создаётся при
-// регистрации. Форма Mongo-дока: { _id, user, ratings:{bullet,blitz,rapid,classic}, stats:{totalWins} }.
-const mongoose = require('mongoose');
-const PlayerMongo = require('../models/Player');
-
-const usePg = () => String(process.env.TENANT_DB || 'mongo').toLowerCase() === 'pg';
-let _prisma = null;
-const prisma = () => { if (!_prisma) { const { PrismaClient } = require('@prisma/client'); _prisma = require('../lib/prisma')(); } return _prisma; };
-const newId = () => new mongoose.Types.ObjectId().toString();
+// Слой хранения игровых профилей (Prisma-модель PlayerV2, таблица playerv2s) в PostgreSQL.
+// Рейтинги быстрых партий (отдельно от User.ratings Glicko-2). Создаётся при регистрации.
+// Форма наружу: { _id, user, ratings:{bullet,blitz,rapid,classic}, stats:{totalWins} }.
+const prisma = require('../lib/prisma');
+const { newId } = require('../lib/id');
 
 const DEFAULT_RATINGS = () => ({
   bullet: { rating: 1200, gamesPlayed: 0 }, blitz: { rating: 1200, gamesPlayed: 0 },
@@ -20,23 +15,17 @@ const pgRowToDoc = (r) => r && {
 };
 
 async function findByUser(userId) {
-  if (usePg()) return pgRowToDoc(await prisma().playerV2.findUnique({ where: { userId: String(userId) } })) || null;
-  return PlayerMongo.findOne({ user: userId }).lean();
+  return pgRowToDoc(await prisma().playerV2.findUnique({ where: { userId: String(userId) } })) || null;
 }
 
 // Создать профиль игрока при регистрации (идемпотентно по userId).
 async function createForUser(userId) {
-  if (usePg()) {
-    const row = await prisma().playerV2.upsert({
-      where: { userId: String(userId) },
-      update: {},
-      create: { id: newId(), userId: String(userId), ratings: DEFAULT_RATINGS(), statsTotalWins: 0 },
-    });
-    return pgRowToDoc(row);
-  }
-  const doc = new PlayerMongo({ user: userId });
-  await doc.save();
-  return doc.toObject();
+  const row = await prisma().playerV2.upsert({
+    where: { userId: String(userId) },
+    update: {},
+    create: { id: newId(), userId: String(userId), ratings: DEFAULT_RATINGS(), statsTotalWins: 0 },
+  });
+  return pgRowToDoc(row);
 }
 
-module.exports = { findByUser, createForUser, usePg, _pgRowToDoc: pgRowToDoc };
+module.exports = { findByUser, createForUser, _pgRowToDoc: pgRowToDoc };

@@ -18,7 +18,7 @@
 //   game_started { gameId } / rematch_offer { gameId, newGameId, by }  — в user:<id>
 //   seek_state { seeking, timeControl? }
 
-const mongoose = require('mongoose');
+const { isValidId } = require('../v2/lib/id');
 const i18next = require('i18next');
 const { verifyAccessToken } = require('../v2/utils/accessToken');
 const { tokenFromHandshake } = require('../v2/utils/authCookie');
@@ -59,7 +59,7 @@ const handle = (socket, event, fn) => {
 
 const gameIdOf = (payload) => {
     const id = payload.gameId;
-    if (typeof id !== 'string' || !mongoose.Types.ObjectId.isValid(id)) throw badRequest('gameId must be a valid id.', 'INVALID_ID');
+    if (typeof id !== 'string' || !isValidId(id)) throw badRequest('gameId must be a valid id.', 'INVALID_ID');
     return id;
 };
 

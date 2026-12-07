@@ -5,7 +5,7 @@
 
 require('dotenv').config();
 const mongoose = require('mongoose');
-const makeScriptPrisma = require('./_prismaClient');
+const makeScriptPrisma = require('../_prismaClient');
 
 const DRY = process.argv.includes('--dry');
 const BATCH = 1000;
@@ -90,14 +90,14 @@ async function migrateOne(prisma, Model, table, mapRow) {
   const prisma = makeScriptPrisma();
   await mongoose.connect(process.env.MONGO_URI);
   try {
-    await migrateOne(prisma, require('../v2/models/Game'), 'game', toGame);
-    await migrateOne(prisma, require('../v2/models/LiveGame'), 'liveGame', toLiveGame);
-    await migrateOne(prisma, require('../v2/models/ClassroomSession'), 'classroomSession', toClassroom);
-    await migrateOne(prisma, require('../v2/models/SavedGames'), 'savedGame', toSavedGame);
-    await migrateOne(prisma, require('../v2/models/ChatRoom'), 'chatRoom', toChatRoom);
-    await migrateOne(prisma, require('../v2/models/ChatMessage'), 'chatMessage', toChatMessage);
-    await migrateOne(prisma, require('../v2/models/Conversation'), 'conversationV2', toConversation);
-    await migrateOne(prisma, require('../v2/models/Message'), 'messageV2', toMessage);
+    await migrateOne(prisma, require('./models/Game'), 'game', toGame);
+    await migrateOne(prisma, require('./models/LiveGame'), 'liveGame', toLiveGame);
+    await migrateOne(prisma, require('./models/ClassroomSession'), 'classroomSession', toClassroom);
+    await migrateOne(prisma, require('./models/SavedGames'), 'savedGame', toSavedGame);
+    await migrateOne(prisma, require('./models/ChatRoom'), 'chatRoom', toChatRoom);
+    await migrateOne(prisma, require('./models/ChatMessage'), 'chatMessage', toChatMessage);
+    await migrateOne(prisma, require('./models/Conversation'), 'conversationV2', toConversation);
+    await migrateOne(prisma, require('./models/Message'), 'messageV2', toMessage);
     console.log('\n[etl] готово.');
   } catch (e) { console.error('[etl] ОШИБКА:', e.message); process.exitCode = 1; }
   finally { await prisma.$disconnect(); await mongoose.disconnect(); }

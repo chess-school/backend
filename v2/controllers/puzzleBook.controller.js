@@ -1,6 +1,6 @@
 // v2/controllers/puzzleBook.controller.js
 
-const mongoose = require('mongoose');
+const { isValidId } = require('../lib/id');
 const puzzleBookRepo = require('../repositories/puzzleBook.repo'); // шов content (mongo|pg по CONTENT_DB)
 const puzzleAttemptRepo = require('../repositories/puzzleAttempt.repo'); // шов learning (mongo|pg по LEARNING_DB)
 const userRepo = require('../repositories/user.repo'); // шов identity (mongo|pg по USER_DB)
@@ -53,7 +53,7 @@ const studentCanSeeBook = async (req, book) => {
 
 const findVisibleBook = async (req, res, projection) => {
     const { bookId } = req.params;
-    if (!mongoose.Types.ObjectId.isValid(bookId)) {
+    if (!isValidId(bookId)) {
         res.status(404).json({ msg: 'Puzzle book not found.', code: 'BOOK_NOT_FOUND' });
         return null;
     }
@@ -220,13 +220,13 @@ const updateBook = async (req, res) => {
         patch.visibility = visibility;
     }
     if (allowedUsers !== undefined) {
-        if (!Array.isArray(allowedUsers) || !allowedUsers.every((id) => mongoose.Types.ObjectId.isValid(id))) {
+        if (!Array.isArray(allowedUsers) || !allowedUsers.every((id) => isValidId(id))) {
             return res.status(400).json({ msg: 'allowedUsers must be an array of user IDs.', code: 'VALIDATION_ERROR' });
         }
         patch.allowedUsers = allowedUsers;
     }
     if (allowedGroups !== undefined) {
-        if (!Array.isArray(allowedGroups) || !allowedGroups.every((id) => mongoose.Types.ObjectId.isValid(id))) {
+        if (!Array.isArray(allowedGroups) || !allowedGroups.every((id) => isValidId(id))) {
             return res.status(400).json({ msg: 'allowedGroups must be an array of group IDs.', code: 'VALIDATION_ERROR' });
         }
         patch.allowedGroups = allowedGroups;
@@ -263,7 +263,7 @@ const updateBook = async (req, res) => {
  */
 const updateExercise = async (req, res) => {
     const { bookId, exerciseId } = req.params;
-    if (!mongoose.Types.ObjectId.isValid(bookId) || !mongoose.Types.ObjectId.isValid(exerciseId)) {
+    if (!isValidId(bookId) || !isValidId(exerciseId)) {
         return res.status(404).json({ msg: 'Exercise not found.', code: 'EXERCISE_NOT_FOUND' });
     }
 

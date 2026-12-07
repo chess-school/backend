@@ -1,6 +1,6 @@
 // Прогресс ученика по курсу-конструктору (Фаза A5): свой прогресс (чтение/отметка) + сводка тренеру.
 // Доступ к курсу — та же логика, что в getCourseById (buildAccess + findOneWithAccess через швы).
-const mongoose = require('mongoose');
+const { isValidId } = require('../lib/id');
 const courseProgressRepo = require('../repositories/courseProgress.repo');
 const courseRepo = require('../repositories/course.repo');
 const trainingContractRepo = require('../repositories/trainingContract.repo');
@@ -8,7 +8,7 @@ const userRepo = require('../repositories/user.repo');
 const { normalizeCourseContent } = require('../domain/courseContent');
 const { buildAccess } = require('./course.controller');
 
-const validId = (id) => mongoose.Types.ObjectId.isValid(id);
+const validId = (id) => isValidId(id);
 
 /** Все id блоков курса (нормализованный контент) — источник правды для total/валидации. */
 const blockIdsOf = (modules) => {

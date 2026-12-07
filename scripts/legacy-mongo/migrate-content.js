@@ -8,7 +8,7 @@
 
 require('dotenv').config();
 const mongoose = require('mongoose');
-const makeScriptPrisma = require('./_prismaClient');
+const makeScriptPrisma = require('../_prismaClient');
 
 const DRY = process.argv.includes('--dry');
 const BATCH = 500;
@@ -100,9 +100,9 @@ async function migrateCollection(Model, toRow, prismaDelegate, label) {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL не задан');
 
   await mongoose.connect(process.env.MONGO_URI);
-  const Course = require('../v2/models/Course');
-  const PuzzleBook = require('../v2/models/PuzzleBook');
-  const SiteSettings = require('../v2/models/SiteSettings');
+  const Course = require('./models/Course');
+  const PuzzleBook = require('./models/PuzzleBook');
+  const SiteSettings = require('./models/SiteSettings');
   const prisma = makeScriptPrisma();
 
   await migrateCollection(Course, toCourseRow, prisma.course, 'courses');

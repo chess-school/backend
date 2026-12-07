@@ -9,7 +9,7 @@
 // Поведение гибкое для поэтапного внедрения: если клуб не определить — req.club=null, next()
 // (скоуп-контроллеры сами требуют клуб через requireClub). Невалидный X-Club-Id с чужим клубом — 403.
 
-const mongoose = require('mongoose');
+const { isValidId } = require('../lib/id');
 const membershipRepo = require('../repositories/clubMembership.repo'); // шов tenant (mongo|pg по TENANT_DB)
 
 const resolveClubV2 = async (req, res, next) => {
@@ -18,7 +18,7 @@ const resolveClubV2 = async (req, res, next) => {
         const headerId = req.headers['x-club-id'] || req.query.clubId;
 
         if (headerId) {
-            if (!mongoose.Types.ObjectId.isValid(String(headerId))) {
+            if (!isValidId(String(headerId))) {
                 return res.status(400).json({ msg: 'X-Club-Id must be a valid id.', code: 'INVALID_CLUB_ID' });
             }
             const membership = await membershipRepo.findActive(headerId, req.user.id);

@@ -10,7 +10,7 @@
 
 require('dotenv').config();
 const mongoose = require('mongoose');
-const makeScriptPrisma = require('./_prismaClient');
+const makeScriptPrisma = require('../_prismaClient');
 
 const DRY = process.argv.includes('--dry');
 const BATCH = 1000;
@@ -80,8 +80,8 @@ async function migrateCollection(Model, toRow, prismaDelegate, label) {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL не задан');
 
   await mongoose.connect(process.env.MONGO_URI);
-  const Coach = require('../v2/models/Coach');
-  const TrainingContract = require('../v2/models/TrainingContract');
+  const Coach = require('./models/Coach');
+  const TrainingContract = require('./models/TrainingContract');
   const prisma = makeScriptPrisma();
 
   await migrateCollection(Coach, toCoachRow, prisma.coach, 'coaches');

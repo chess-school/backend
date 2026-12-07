@@ -1,13 +1,13 @@
 # Online Chess School Backend
 
-This is the backend for an online chess school, built with Node.js, Express, and MongoDB. The project includes user management, registration, authentication, and the ability to manage the relationship between trainers and students.
+This is the backend for an online chess school, built with Node.js, Express, and PostgreSQL (Prisma). The project includes user management, registration, authentication, and the ability to manage the relationship between trainers and students.
 
 ## Installation
 
 ### Prerequisites
 
 - [Node.js](https://nodejs.org/) (version 14.x or higher)
-- [MongoDB](https://www.mongodb.com/) (local or cloud database)
+- [PostgreSQL](https://www.postgresql.org/) 16+
 
 ### Clone the Repository
 
@@ -28,10 +28,18 @@ npm install
 
 ### Configure Environment
 
+Copy `.env.example` to `.env` and fill it in. Minimal set:
+
 ```bash
-MONGO_URI=mongodb+srv://username:password@cluster.mongodb.net/dbname?retryWrites=true&w=majority
+DATABASE_URL=postgresql://chess:password@127.0.0.1:5432/chess
 JWT_SECRET=your_jwt_secret_key
 PORT=3000
+```
+
+Apply the database schema (PostgreSQL, Prisma migrations):
+
+```bash
+npx prisma migrate deploy
 ```
 
 ### Running the Project
@@ -118,7 +126,7 @@ config/: Configuration files, including database connection settings.
 
 middleware/: Middleware functions, including authentication.
 
-models/: Mongoose models for database interaction.
+prisma/: database schema and migrations (PostgreSQL). v2/repositories/: data access layer.
 
 routes/: API route definitions.
 

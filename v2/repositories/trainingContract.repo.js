@@ -1,42 +1,26 @@
-// Слой хранения учебных контрактов (v2 TrainingContract, коллекция trainingcontracts) —
-// ШОВ миграции MongoDB → PostgreSQL (strangler, домен 4 Coaching).
-// Переключается флагом COACHING_DB: 'mongo' (по умолчанию) | 'pg' (тот же флаг, что Coach).
+// Слой хранения учебных контрактов (TrainingContract, таблица trainingcontracts) в PostgreSQL
+// (домен Coaching).
 //
 // Все кросс-модельные джойны (student→user, coach→user, course, group, payment) делаются
-// на уровне ПРИЛОЖЕНИЯ через userRepo/paymentRepo/coachRepo/Mongo-модели Course,Group —
-// это заменяет Mongo populate/$lookup и снимает кросс-БД ландмайны (в т.ч. блокировавшие
-// флип Identity и Payment: аггрегация listStudents раньше делала $lookup и на users, и на payments).
+// на уровне ПРИЛОЖЕНИЯ через userRepo/paymentRepo/coachRepo/courseRepo/groupRepo
+// (замена прежних populate/$lookup).
 //
-// Форма Mongo-дока TrainingContract:
+// Форма документа TrainingContract наружу:
 //   { _id, club, student, course, coach, group, priceAtPurchase:{amount,currency},
 //     packageSnapshot, status, progress:{completedLessons,lessonsCompletedCount,percentage},
 //     startDate, endDate, createdAt, updatedAt }
-//
-// См. docs/postgres-migration/MIGRATION-PLAN.md (домен 4, coaching).
 
-const mongoose = require('mongoose');
-const ContractMongo = require('../models/TrainingContract');
-const courseRepo = require('../repositories/course.repo'); // шов content (mongo|pg по CONTENT_DB)
-const groupRepo = require('./group.repo'); // шов tenant (mongo|pg по TENANT_DB)
+const prisma = require('../lib/prisma');
+const { newId } = require('../lib/id');
+const courseRepo = require('./course.repo');
+const groupRepo = require('./group.repo');
 const userRepo = require('./user.repo');
 const paymentRepo = require('./payment.repo');
 const coachRepo = require('./coach.repo');
 
-const usePg = () => String(process.env.COACHING_DB || 'mongo').toLowerCase() === 'pg';
-
-let _prisma = null;
-const prisma = () => {
-  if (!_prisma) {
-    const { PrismaClient } = require('@prisma/client');
-    _prisma = require('../lib/prisma')();
-  }
-  return _prisma;
-};
-
-const newId = () => new mongoose.Types.ObjectId().toString();
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// PG-строка -> форма Mongo-дока.
+// PG-строка -> форма документа.
 const pgRowToDoc = (r) => r && {
   _id: r.id,
   club: r.clubId ?? undefined,
@@ -92,79 +76,59 @@ const pgSet = (set = {}) => {
 // =====================================================================
 
 async function findOne(filter, { sort } = {}) {
-  if (usePg()) {
-    const row = await prisma().trainingContract.findFirst({
-      where: pgWhere(filter), orderBy: sort ? pgSort(sort) : undefined,
-    });
-    return pgRowToDoc(row) || null;
-  }
-  let q = ContractMongo.findOne(filter);
-  if (sort) q = q.sort(sort);
-  return q.lean();
+  const row = await prisma().trainingContract.findFirst({
+    where: pgWhere(filter), orderBy: sort ? pgSort(sort) : undefined,
+  });
+  return pgRowToDoc(row) || null;
 }
 
 async function findById(id) {
-  if (usePg()) return pgRowToDoc(await prisma().trainingContract.findUnique({ where: { id: String(id) } })) || null;
-  return ContractMongo.findById(id).lean();
+  return pgRowToDoc(await prisma().trainingContract.findUnique({ where: { id: String(id) } })) || null;
 }
 
 async function findMany(filter, { sort } = {}) {
-  if (usePg()) {
-    const rows = await prisma().trainingContract.findMany({ where: pgWhere(filter), orderBy: sort ? pgSort(sort) : undefined });
-    return rows.map(pgRowToDoc);
-  }
-  let q = ContractMongo.find(filter);
-  if (sort) q = q.sort(sort);
-  return q.lean();
+  const rows = await prisma().trainingContract.findMany({ where: pgWhere(filter), orderBy: sort ? pgSort(sort) : undefined });
+  return rows.map(pgRowToDoc);
 }
 
 const pgSort = (sort) => Object.entries(sort).map(([k, v]) => ({ [k === '_id' ? 'id' : k]: v === -1 || v === 'desc' ? 'desc' : 'asc' }));
 
 async function exists(filter) {
-  if (usePg()) return !!(await prisma().trainingContract.findFirst({ where: pgWhere(filter), select: { id: true } }));
-  return !!(await ContractMongo.exists(filter));
+  return !!(await prisma().trainingContract.findFirst({ where: pgWhere(filter), select: { id: true } }));
 }
 
 async function count(filter) {
-  if (usePg()) return prisma().trainingContract.count({ where: pgWhere(filter) });
-  return ContractMongo.countDocuments(filter);
+  return prisma().trainingContract.count({ where: pgWhere(filter) });
 }
 
-// Уникальные значения поля (student|course|coach) по фильтру — как Mongo .distinct().
+// Уникальные значения поля (student|course|coach) по фильтру.
 async function distinct(field, filter) {
-  if (usePg()) {
-    const col = FIELD[field] || field;
-    const rows = await prisma().trainingContract.findMany({ where: pgWhere(filter), select: { [col]: true }, distinct: [col] });
-    return rows.map((r) => r[col]).filter((v) => v != null);
-  }
-  return ContractMongo.find(filter).distinct(field);
+  const col = FIELD[field] || field;
+  const rows = await prisma().trainingContract.findMany({ where: pgWhere(filter), select: { [col]: true }, distinct: [col] });
+  return rows.map((r) => r[col]).filter((v) => v != null);
 }
 
 async function create(data) {
   try {
-    if (usePg()) {
-      const row = await prisma().trainingContract.create({
-        data: {
-          id: newId(),
-          clubId: data.club != null ? String(data.club) : null,
-          studentId: String(data.student),
-          courseId: String(data.course),
-          coachId: String(data.coach),
-          groupId: data.group != null ? String(data.group) : null,
-          priceAmount: data.priceAtPurchase?.amount ?? 0,
-          priceCurrency: data.priceAtPurchase?.currency ?? '',
-          ...(data.packageSnapshot !== undefined ? { packageSnapshot: data.packageSnapshot } : {}),
-          status: data.status || 'pending_payment',
-          startDate: data.startDate ?? null,
-          endDate: data.endDate ?? null,
-        },
-      });
-      return pgRowToDoc(row);
-    }
-    const doc = await ContractMongo.create(data);
-    return doc.toObject();
+    const row = await prisma().trainingContract.create({
+      data: {
+        id: newId(),
+        clubId: data.club != null ? String(data.club) : null,
+        studentId: String(data.student),
+        courseId: String(data.course),
+        coachId: String(data.coach),
+        groupId: data.group != null ? String(data.group) : null,
+        priceAmount: data.priceAtPurchase?.amount ?? 0,
+        priceCurrency: data.priceAtPurchase?.currency ?? '',
+        ...(data.packageSnapshot !== undefined ? { packageSnapshot: data.packageSnapshot } : {}),
+        status: data.status || 'pending_payment',
+        startDate: data.startDate ?? null,
+        endDate: data.endDate ?? null,
+      },
+    });
+    return pgRowToDoc(row);
   } catch (e) {
-    if (e.code === 11000 || e.code === 'P2002') {
+    if (e.code === 'P2002') {
       throw Object.assign(new Error('Duplicate enrollment (student+course).'), { code: 'DUPLICATE_ENROLLMENT' });
     }
     throw e;
@@ -173,42 +137,27 @@ async function create(data) {
 
 // updateOne($set). -> { modifiedCount }
 async function updateOne(filter, set) {
-  if (usePg()) {
-    const res = await prisma().trainingContract.updateMany({ where: pgWhere(filter), data: pgSet(set) });
-    return { modifiedCount: res.count };
-  }
-  const res = await ContractMongo.updateOne(filter, { $set: set });
-  return { modifiedCount: res.modifiedCount };
+  const res = await prisma().trainingContract.updateMany({ where: pgWhere(filter), data: pgSet(set) });
+  return { modifiedCount: res.count };
 }
 
 async function updateMany(filter, set) {
-  if (usePg()) {
-    const res = await prisma().trainingContract.updateMany({ where: pgWhere(filter), data: pgSet(set) });
-    return { modifiedCount: res.count };
-  }
-  const res = await ContractMongo.updateMany(filter, { $set: set });
-  return { modifiedCount: res.modifiedCount };
+  const res = await prisma().trainingContract.updateMany({ where: pgWhere(filter), data: pgSet(set) });
+  return { modifiedCount: res.count };
 }
 
 // Условный апдейт (оптимистичная блокировка по статусу). -> обновлённый док | null.
 async function findOneAndUpdate(filter, set) {
-  if (usePg()) {
-    const res = await prisma().trainingContract.updateMany({ where: pgWhere(filter), data: pgSet(set) });
-    if (!res.count) return null;
-    // filter всегда содержит _id — безопасно перечитать по нему
-    const id = filter._id || filter.id;
-    return pgRowToDoc(await prisma().trainingContract.findUnique({ where: { id: String(id) } }));
-  }
-  return ContractMongo.findOneAndUpdate(filter, { $set: set }, { new: true, runValidators: true }).lean();
+  const res = await prisma().trainingContract.updateMany({ where: pgWhere(filter), data: pgSet(set) });
+  if (!res.count) return null;
+  // filter всегда содержит _id — безопасно перечитать по нему
+  const id = filter._id || filter.id;
+  return pgRowToDoc(await prisma().trainingContract.findUnique({ where: { id: String(id) } }));
 }
 
 async function deleteOne(filter) {
-  if (usePg()) {
-    const res = await prisma().trainingContract.deleteMany({ where: pgWhere(filter) });
-    return { deletedCount: res.count };
-  }
-  const res = await ContractMongo.deleteOne(filter);
-  return { deletedCount: res.deletedCount };
+  const res = await prisma().trainingContract.deleteMany({ where: pgWhere(filter) });
+  return { deletedCount: res.count };
 }
 
 // =====================================================================
@@ -377,6 +326,5 @@ module.exports = {
   create, updateOne, updateMany, findOneAndUpdate, deleteOne,
   findForStudentWithRefs, findForCoachWithRefs, findStudentEnrollments, findOneWithCourse,
   listStudentsForScope,
-  usePg,
   _pgRowToDoc: pgRowToDoc,
 };

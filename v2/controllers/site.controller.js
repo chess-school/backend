@@ -6,7 +6,7 @@
 //   3) ничего не нашли         — платформенные дефолты (debiut), без чужого бренда
 // Ответ ВСЕГДА валиден: пустые поля клуба заменяются нейтральными дефолтами платформы.
 
-const mongoose = require('mongoose');
+const { isValidId } = require('../lib/id');
 const clubRepo = require('../repositories/club.repo'); // шов tenant (mongo|pg по TENANT_DB)
 const siteSettingsRepo = require('../repositories/siteSettings.repo'); // шов content (mongo|pg по CONTENT_DB)
 const membershipRepo = require('../repositories/clubMembership.repo'); // шов tenant
@@ -85,7 +85,7 @@ const getSettings = async (req, res) => {
     } else {
         // Без slug — пробуем активный клуб залогиненного пользователя (X-Club-Id, только для его клуба).
         const headerId = req.headers['x-club-id'];
-        if (headerId && req.user && req.user.id && mongoose.Types.ObjectId.isValid(String(headerId))) {
+        if (headerId && req.user && req.user.id && isValidId(String(headerId))) {
             const member = await membershipRepo.findActive(headerId, req.user.id);
             if (member) {
                 club = await clubRepo.findActiveById(headerId);

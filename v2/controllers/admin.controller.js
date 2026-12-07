@@ -2,7 +2,6 @@
 
 const userRepo = require('../repositories/user.repo'); // шов identity (mongo|pg по USER_DB)
 const coachRepo = require('../repositories/coach.repo'); // шов coaching (mongo|pg по COACHING_DB)
-// const mongoose = require('mongoose');
 
 // =================================================================
 //                      УПРАВЛЕНИЕ ПОЛЬЗОВАТЕЛЯМИ

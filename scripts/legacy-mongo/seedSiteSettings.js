@@ -18,8 +18,8 @@
  */
 require('dotenv').config();
 const mongoose = require('mongoose');
-const Club = require('../v2/models/Club');
-const SiteSettings = require('../v2/models/SiteSettings');
+const Club = require('./models/Club');
+const SiteSettings = require('./models/SiteSettings');
 
 const args = process.argv.slice(2);
 const DRY = args.includes('--dry');

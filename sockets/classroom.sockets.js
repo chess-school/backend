@@ -30,12 +30,11 @@
 //   lesson:state { status, startedAt }
 //   presence { participants: [{ userId, role, name }] }
 
-const mongoose = require('mongoose');
 const i18next = require('i18next');
 const { verifyAccessToken } = require('../v2/utils/accessToken');
 const { tokenFromHandshake } = require('../v2/utils/authCookie');
 const { ApiError, badRequest } = require('../v2/utils/apiError');
-const User = require('../v2/models/User');
+const userRepo = require('../v2/repositories/user.repo');
 const manager = require('../v2/services/classroom/classroomManager');
 const { setClassroomNamespace, emitToClass, emitToClassCoaches, classRoom, coachRoom } = require('../v2/services/classroom/classroomRealtime');
 
@@ -117,7 +116,7 @@ const initializeClassroomSocket = (io) => {
         handle(socket, 'join_class', async (p) => {
             const groupId = groupIdOf(p);
             const { role, coachUserId } = await manager.authorize(groupId, user);
-            const profile = await User.findById(user.id).select('firstName lastName').lean();
+            const profile = await userRepo.findById(user.id);
             const name = profile ? `${profile.firstName || ''} ${profile.lastName || ''}`.trim() || 'Участник' : 'Участник';
             socket.data = { userId: user.id, role, name, groupId };
             socket.join(classRoom(groupId));

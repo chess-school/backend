@@ -14,8 +14,12 @@ const whitelist = [
 
 const vercelPreviewRegex = /^https:\/\/new-front-u2qi-[a-z0-9]+-nikitas-projects-27f00a22\.vercel\.app$/;
 
-/** Запросы из белого списка, превью Vercel и без Origin (Postman, curl) */
-const isAllowedOrigin = (origin) => !origin || whitelist.includes(origin) || vercelPreviewRegex.test(origin);
+// Сайты клубов: https://<slug>.chess.motorcycles (один уровень поддомена).
+const clubSubdomainRegex = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.chess\.motorcycles$/;
+
+/** Запросы из белого списка, поддомены клубов, превью Vercel и без Origin (Postman, curl) */
+const isAllowedOrigin = (origin) => !origin || whitelist.includes(origin)
+    || clubSubdomainRegex.test(origin) || vercelPreviewRegex.test(origin);
 
 const corsOptions = {
     origin: (origin, callback) => {

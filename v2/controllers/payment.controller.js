@@ -1,6 +1,8 @@
 // v2/controllers/payment.controller.js
 
-const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+// Stripe необязателен: без STRIPE_SECRET_KEY сервер стартует, а эндпоинты оплаты отвечают 503.
+const stripe = process.env.STRIPE_SECRET_KEY ? require('stripe')(process.env.STRIPE_SECRET_KEY) : null;
+const paymentsDisabled = (res) => res.status(503).json({ msg: 'Payments are disabled' });
 const contractRepo = require('../repositories/trainingContract.repo'); // шов coaching (mongo|pg по COACHING_DB)
 const paymentRepo = require('../repositories/payment.repo');
 const { notify } = require('../services/notify');
@@ -12,6 +14,7 @@ const { notify } = require('../services/notify');
  */
 
 const createCheckoutSession = async (req, res) => {
+    if (!stripe) return paymentsDisabled(res);
     const { contractId } = req.body;
     const userId = req.user.id;
 
@@ -71,6 +74,7 @@ const createCheckoutSession = async (req, res) => {
  * @access  Public
  */
 const handleStripeWebhook = async (req, res) => {
+    if (!stripe || !process.env.STRIPE_WEBHOOK_SECRET) return paymentsDisabled(res);
     const signature = req.headers['stripe-signature'];
     const endpointSecret = process.env.STRIPE_WEBHOOK_SECRET;
 

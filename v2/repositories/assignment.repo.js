@@ -1,19 +1,10 @@
-// Слой хранения домашних заданий (v2 Assignment, коллекция assignments) — ШОВ миграции
-// MongoDB → PostgreSQL (strangler, домен 6 Learning). Флаг LEARNING_DB: 'mongo' (по умолчанию) | 'pg'.
-// Наружу — форма Mongo-дока: context:{type,refId} (в pg уплощён в contextType/contextRefId),
+// Слой хранения домашних заданий (v2 Assignment, таблица assignments) — PostgreSQL через Prisma.
+// Наружу — форма прежнего Mongo-дока: context:{type,refId} (в pg уплощён в contextType/contextRefId),
 // author/schedule/puzzleBook/club — id-строки, plan — массив. Кросс-джойны делает приложение.
 
-const mongoose = require('mongoose');
-const AssignmentMongo = require('../models/Assignment');
+const prisma = require('../lib/prisma');
+const { newId } = require('../lib/id');
 
-const usePg = () => String(process.env.LEARNING_DB || 'mongo').toLowerCase() === 'pg';
-
-let _prisma = null;
-const prisma = () => {
-  if (!_prisma) { const { PrismaClient } = require('@prisma/client'); _prisma = require('../lib/prisma')(); }
-  return _prisma;
-};
-const newId = () => new mongoose.Types.ObjectId().toString();
 const s = (v) => (v === undefined || v === null ? v : String(v));
 
 const pgRowToDoc = (r) => r && ({
@@ -52,14 +43,6 @@ const docToPg = (d) => {
 };
 
 // Условие аудитории студента: ему лично, через группы или через активные записи на курс.
-// {studentId, groupIds, courseIds} — семантика; фильтр строит каждый бэкенд сам.
-const mongoAudience = ({ studentId, groupIds = [], courseIds = [] }) => ({
-  $or: [
-    { 'context.type': 'student', 'context.refId': new mongoose.Types.ObjectId(String(studentId)) },
-    { 'context.type': 'group', 'context.refId': { $in: groupIds } },
-    { 'context.type': 'course', 'context.refId': { $in: courseIds } },
-  ],
-});
 const pgAudience = ({ studentId, groupIds = [], courseIds = [] }) => ({
   OR: [
     { contextType: 'student', contextRefId: s(studentId) },
@@ -69,97 +52,72 @@ const pgAudience = ({ studentId, groupIds = [], courseIds = [] }) => ({
 });
 
 async function create(data) {
-  if (usePg()) {
-    try {
-      const row = await prisma().assignment.create({ data: { id: newId(), ...docToPg(data) } });
-      return pgRowToDoc(row);
-    } catch (e) {
-      if (e.code === 'P2002') { const err = new Error('duplicate'); err.code = 11000; throw err; }
-      throw e;
-    }
+  try {
+    const row = await prisma().assignment.create({ data: { id: newId(), ...docToPg(data) } });
+    return pgRowToDoc(row);
+  } catch (e) {
+    if (e.code === 'P2002') { const err = new Error('duplicate'); err.code = 11000; throw err; }
+    throw e;
   }
-  return (await AssignmentMongo.create(data)).toObject();
 }
 
 async function findById(id) {
-  if (usePg()) return pgRowToDoc(await prisma().assignment.findUnique({ where: { id: s(id) } }));
-  return AssignmentMongo.findById(id).lean();
+  return pgRowToDoc(await prisma().assignment.findUnique({ where: { id: s(id) } }));
 }
 
 // ДЗ тренера (listCoachAssignments): по author (+club, +schedule), свежие сверху.
 async function findByAuthor({ author, club = null, schedule = null }, { limit = 200 } = {}) {
-  if (usePg()) {
-    const where = { authorId: s(author) };
-    if (club) where.clubId = s(club);
-    if (schedule) where.scheduleId = s(schedule);
-    const rows = await prisma().assignment.findMany({ where, orderBy: { createdAt: 'desc' }, take: limit });
-    return rows.map(pgRowToDoc);
-  }
-  const query = { author };
-  if (club) query.club = club;
-  if (schedule) query.schedule = schedule;
-  return AssignmentMongo.find(query).sort({ createdAt: -1 }).limit(limit).lean();
+  const where = { authorId: s(author) };
+  if (club) where.clubId = s(club);
+  if (schedule) where.scheduleId = s(schedule);
+  const rows = await prisma().assignment.findMany({ where, orderBy: { createdAt: 'desc' }, take: limit });
+  return rows.map(pgRowToDoc);
 }
 
 // id ДЗ по автору (+club) — для выборки сдач и статистики.
 async function distinctIdsByAuthor({ author, club = null }) {
-  if (usePg()) {
-    const where = { authorId: s(author) };
-    if (club) where.clubId = s(club);
-    const rows = await prisma().assignment.findMany({ where, select: { id: true } });
-    return rows.map((r) => r.id);
-  }
-  const query = { author };
-  if (club) query.club = club;
-  return (await AssignmentMongo.find(query).distinct('_id')).map(String);
+  const where = { authorId: s(author) };
+  if (club) where.clubId = s(club);
+  const rows = await prisma().assignment.findMany({ where, select: { id: true } });
+  return rows.map((r) => r.id);
 }
 
 // ДЗ, адресованные студенту (listMyAssignments), свежие по сроку.
 async function findForAudience(audience, { limit = 200 } = {}) {
-  if (usePg()) {
-    const rows = await prisma().assignment.findMany({
-      where: pgAudience(audience), orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }], take: limit,
-    });
-    return rows.map(pgRowToDoc);
-  }
-  return AssignmentMongo.find(mongoAudience(audience)).sort({ dueDate: 1, createdAt: -1 }).limit(limit).lean();
+  const rows = await prisma().assignment.findMany({
+    where: pgAudience(audience), orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }], take: limit,
+  });
+  return rows.map(pgRowToDoc);
 }
 
 // Адресовано ли это ДЗ данному студенту (submitAssignment).
 async function existsForAudience(assignmentId, audience) {
-  if (usePg()) {
-    const row = await prisma().assignment.findFirst({ where: { id: s(assignmentId), ...pgAudience(audience) }, select: { id: true } });
-    return !!row;
-  }
-  return !!(await AssignmentMongo.exists({ _id: assignmentId, ...mongoAudience(audience) }));
+  const row = await prisma().assignment.findFirst({ where: { id: s(assignmentId), ...pgAudience(audience) }, select: { id: true } });
+  return !!row;
 }
 
 // Автор ли coach этого ДЗ (getSubmissionAttachment).
 async function existsAuthored(assignmentId, coachId) {
-  if (usePg()) return !!(await prisma().assignment.findFirst({ where: { id: s(assignmentId), authorId: s(coachId) }, select: { id: true } }));
-  return !!(await AssignmentMongo.exists({ _id: assignmentId, author: coachId }));
+  return !!(await prisma().assignment.findFirst({ where: { id: s(assignmentId), authorId: s(coachId) }, select: { id: true } }));
 }
 
 async function updateById(id, fields) {
-  if (usePg()) return pgRowToDoc(await prisma().assignment.update({ where: { id: s(id) }, data: docToPg(fields) }));
-  return AssignmentMongo.findByIdAndUpdate(id, { $set: fields }, { new: true, runValidators: true }).lean();
+  return pgRowToDoc(await prisma().assignment.update({ where: { id: s(id) }, data: docToPg(fields) }));
 }
 
 async function deleteById(id) {
-  if (usePg()) { await prisma().assignment.delete({ where: { id: s(id) } }); return; }
-  await AssignmentMongo.deleteOne({ _id: id });
+  await prisma().assignment.delete({ where: { id: s(id) } });
 }
 
-// Снять ссылку на занятие у ДЗ удалённых занятий (schedule → null/unset).
+// Снять ссылку на занятие у ДЗ удалённых занятий (schedule → null).
 async function clearScheduleByIds(scheduleIds) {
   const list = (scheduleIds || []).map(s);
   if (!list.length) return;
-  if (usePg()) { await prisma().assignment.updateMany({ where: { scheduleId: { in: list } }, data: { scheduleId: null } }); return; }
-  await AssignmentMongo.updateMany({ schedule: { $in: scheduleIds } }, { $unset: { schedule: 1 } });
+  await prisma().assignment.updateMany({ where: { scheduleId: { in: list } }, data: { scheduleId: null } });
 }
 
 module.exports = {
   create, findById, findByAuthor, distinctIdsByAuthor, findForAudience,
   existsForAudience, existsAuthored, updateById, deleteById, clearScheduleByIds,
-  usePg, _pgRowToDoc: pgRowToDoc,
+  _pgRowToDoc: pgRowToDoc,
 };

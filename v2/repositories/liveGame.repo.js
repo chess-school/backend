@@ -1,18 +1,13 @@
-// Слой хранения онлайн-партий (v2 LiveGame) — ШОВ Mongo→PG (домен Play/Realtime).
-// Флаг PLAY_DB: 'mongo' (по умолчанию) | 'pg'. ГОРЯЧИЙ путь (сокеты/часы/рейтинги): mongo-ветка
-// повторяет прежние вызовы Mongoose 1:1 (гейт не меняется), pg-ветка уплощает вложенное
-// (timeControl/clock/ratingChanges/ratings) в колонки и восстанавливает форму Mongo-дока наружу.
+// Слой хранения онлайн-партий (LiveGame) в PostgreSQL (домен Play/Realtime).
+// ГОРЯЧИЙ путь (сокеты/часы/рейтинги). Вложенное (timeControl/clock/ratingChanges/ratings)
+// уплощено в колонки; наружу восстанавливается историческая форма документа.
 // Джойн игроков (white/black/createdBy → user) делается в сервисах app-level через userRepo.
 
-const LiveGameMongo = require('../models/LiveGame');
+const prisma = require('../lib/prisma');
+const { newId } = require('../lib/id');
 
-const usePg = () => String(process.env.PLAY_DB || 'mongo').toLowerCase() === 'pg';
-
-let _prisma = null;
-const prisma = () => {
-  if (!_prisma) { const { PrismaClient } = require('@prisma/client'); _prisma = require('../lib/prisma')(); }
-  return _prisma;
-};
+// Стартовая позиция (раньше — LiveGame.START_FEN в Mongoose-модели).
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 
 const s = (v) => (v == null ? null : String(v));
 
@@ -37,14 +32,14 @@ const createData = (d) => {
   const tc = d.timeControl || {};
   const ck = d.clock || {};
   return {
-    id: d._id ? s(d._id) : new (require('mongoose').Types.ObjectId)().toString(),
+    id: d._id ? s(d._id) : newId(),
     whitePlayerId: s(d.whitePlayer), blackPlayerId: s(d.blackPlayer), createdById: s(d.createdBy),
     creatorColor: d.creatorColor || 'random', source: d.source || 'challenge',
     isPrivate: d.isPrivate !== undefined ? !!d.isPrivate : true,
     isRated: d.isRated !== undefined ? !!d.isRated : true,
     timeControlKind: tc.type, timeControlInitialSeconds: tc.initialSeconds, timeControlIncrementSeconds: tc.incrementSeconds,
     timeControlCustom: !!tc.custom,
-    fen: d.fen || LiveGameMongo.START_FEN,
+    fen: d.fen || START_FEN,
     moves: d.moves || [], sanMoves: d.sanMoves || [], pgn: d.pgn || '',
     status: d.status || 'created', winner: d.winner ?? null, endReason: d.endReason ?? null,
     clockWhiteMs: ck.whiteMs ?? null, clockBlackMs: ck.blackMs ?? null, clockTurnStartedAt: ck.turnStartedAt ?? null,
@@ -72,111 +67,79 @@ const flattenSet = (set) => {
 const since = (ms) => new Date(Date.now() - ms);
 
 async function countOpenChallenges(userId, ttlMs) {
-  if (usePg()) return prisma().liveGame.count({ where: { createdById: s(userId), status: 'created', isPrivate: false, createdAt: { gt: since(ttlMs) } } });
-  return LiveGameMongo.countDocuments({ createdBy: userId, status: 'created', isPrivate: false, createdAt: { $gt: since(ttlMs) } });
+  return prisma().liveGame.count({ where: { createdById: s(userId), status: 'created', isPrivate: false, createdAt: { gt: since(ttlMs) } } });
 }
 
 async function create(data) {
-  if (usePg()) return pgRowToDoc(await prisma().liveGame.create({ data: createData(data) }));
-  return (await LiveGameMongo.create(data)).toObject();
+  return pgRowToDoc(await prisma().liveGame.create({ data: createData(data) }));
 }
 
 async function findById(id) {
-  if (usePg()) return pgRowToDoc(await prisma().liveGame.findUnique({ where: { id: s(id) } }));
-  return LiveGameMongo.findById(id).lean();
+  return pgRowToDoc(await prisma().liveGame.findUnique({ where: { id: s(id) } }));
 }
 
 async function exists(id) {
-  if (usePg()) return !!(await prisma().liveGame.findUnique({ where: { id: s(id) }, select: { id: true } }));
-  return !!(await LiveGameMongo.exists({ _id: id }));
+  return !!(await prisma().liveGame.findUnique({ where: { id: s(id) }, select: { id: true } }));
 }
 
 async function findOpenChallenges(ttlMs, limit = 100) {
-  if (usePg()) {
-    const rows = await prisma().liveGame.findMany({ where: { status: 'created', isPrivate: false, createdAt: { gt: since(ttlMs) } }, orderBy: { createdAt: 'desc' }, take: limit });
-    return rows.map(pgRowToDoc);
-  }
-  return LiveGameMongo.find({ status: 'created', isPrivate: false, createdAt: { $gt: since(ttlMs) } }).sort({ createdAt: -1 }).limit(limit).lean();
+  const rows = await prisma().liveGame.findMany({ where: { status: 'created', isPrivate: false, createdAt: { gt: since(ttlMs) } }, orderBy: { createdAt: 'desc' }, take: limit });
+  return rows.map(pgRowToDoc);
 }
 
-// findOneAndUpdate(filter {_id,status:'created'}, $set {...set,status:'active',startedAt}) → doc|null.
+// Условный старт: только из status 'created' ($set {...set,status:'active',startedAt}) → doc|null.
 async function startActive(id, set) {
-  if (usePg()) {
-    const r = await prisma().liveGame.updateMany({ where: { id: s(id), status: 'created' }, data: { ...flattenSet(set), status: 'active', startedAt: new Date() } });
-    if (!r.count) return null;
-    return pgRowToDoc(await prisma().liveGame.findUnique({ where: { id: s(id) } }));
-  }
-  return LiveGameMongo.findOneAndUpdate({ _id: id, status: 'created' }, { $set: { ...set, status: 'active', startedAt: new Date() } }, { new: true }).lean();
+  const r = await prisma().liveGame.updateMany({ where: { id: s(id), status: 'created' }, data: { ...flattenSet(set), status: 'active', startedAt: new Date() } });
+  if (!r.count) return null;
+  return pgRowToDoc(await prisma().liveGame.findUnique({ where: { id: s(id) } }));
 }
 
 // Отозвать свой created-вызов → true, если нашёлся.
 async function cancelOwnChallenge(id, userId) {
-  if (usePg()) {
-    const r = await prisma().liveGame.updateMany({ where: { id: s(id), createdById: s(userId), status: 'created' }, data: { status: 'aborted', endReason: 'aborted', finishedAt: new Date() } });
-    return r.count > 0;
-  }
-  const res = await LiveGameMongo.updateOne({ _id: id, createdBy: userId, status: 'created' }, { $set: { status: 'aborted', endReason: 'aborted', finishedAt: new Date() } });
-  return res.matchedCount > 0;
+  const r = await prisma().liveGame.updateMany({ where: { id: s(id), createdById: s(userId), status: 'created' }, data: { status: 'aborted', endReason: 'aborted', finishedAt: new Date() } });
+  return r.count > 0;
 }
 
 async function findRematchOffer(oldId, createdBy) {
-  if (usePg()) return pgRowToDoc(await prisma().liveGame.findFirst({ where: { rematchOfId: s(oldId), status: 'created', createdById: s(createdBy) } }));
-  return LiveGameMongo.findOne({ rematchOf: oldId, status: 'created', createdBy }).lean();
+  return pgRowToDoc(await prisma().liveGame.findFirst({ where: { rematchOfId: s(oldId), status: 'created', createdById: s(createdBy) } }));
 }
 
 async function findActiveForUser(userId) {
-  if (usePg()) {
-    const rows = await prisma().liveGame.findMany({ where: { status: 'active', OR: [{ whitePlayerId: s(userId) }, { blackPlayerId: s(userId) }] }, select: { id: true, timeControlKind: true, timeControlInitialSeconds: true, timeControlIncrementSeconds: true, timeControlCustom: true } });
-    return rows.map((r) => ({ _id: r.id, timeControl: { type: r.timeControlKind, initialSeconds: r.timeControlInitialSeconds, incrementSeconds: r.timeControlIncrementSeconds, custom: r.timeControlCustom } }));
-  }
-  return LiveGameMongo.find({ status: 'active', $or: [{ whitePlayer: userId }, { blackPlayer: userId }] }).select('_id timeControl').lean();
+  const rows = await prisma().liveGame.findMany({ where: { status: 'active', OR: [{ whitePlayerId: s(userId) }, { blackPlayerId: s(userId) }] }, select: { id: true, timeControlKind: true, timeControlInitialSeconds: true, timeControlIncrementSeconds: true, timeControlCustom: true } });
+  return rows.map((r) => ({ _id: r.id, timeControl: { type: r.timeControlKind, initialSeconds: r.timeControlInitialSeconds, incrementSeconds: r.timeControlIncrementSeconds, custom: r.timeControlCustom } }));
 }
 
 async function findCreatedForUser(userId, ttlMs, limit = 10) {
-  if (usePg()) {
-    const rows = await prisma().liveGame.findMany({ where: { status: 'created', createdById: s(userId), createdAt: { gt: since(ttlMs) } }, orderBy: { createdAt: 'desc' }, take: limit });
-    return rows.map(pgRowToDoc);
-  }
-  return LiveGameMongo.find({ status: 'created', createdBy: userId, createdAt: { $gt: since(ttlMs) } }).sort({ createdAt: -1 }).limit(limit).lean();
+  const rows = await prisma().liveGame.findMany({ where: { status: 'created', createdById: s(userId), createdAt: { gt: since(ttlMs) } }, orderBy: { createdAt: 'desc' }, take: limit });
+  return rows.map(pgRowToDoc);
 }
 
 async function findHistoryForUser(userId, limit = 20) {
-  if (usePg()) {
-    const rows = await prisma().liveGame.findMany({ where: { status: { in: ['finished', 'aborted'] }, OR: [{ whitePlayerId: s(userId) }, { blackPlayerId: s(userId) }] }, orderBy: { finishedAt: 'desc' }, take: limit });
-    return rows.map(pgRowToDoc);
-  }
-  return LiveGameMongo.find({ status: { $in: ['finished', 'aborted'] }, $or: [{ whitePlayer: userId }, { blackPlayer: userId }] }).sort({ finishedAt: -1 }).limit(limit).lean();
+  const rows = await prisma().liveGame.findMany({ where: { status: { in: ['finished', 'aborted'] }, OR: [{ whitePlayerId: s(userId) }, { blackPlayerId: s(userId) }] }, orderBy: { finishedAt: 'desc' }, take: limit });
+  return rows.map(pgRowToDoc);
 }
 
-// updateOne({_id,status:'active'}, {$set}) → matchedCount (gameManager finish/snapshot/side-effects).
+// Условный апдейт активной партии ($set) → { matchedCount } (gameManager finish/snapshot/side-effects).
 async function updateActive(id, set) {
-  if (usePg()) { const r = await prisma().liveGame.updateMany({ where: { id: s(id), status: 'active' }, data: flattenSet(set) }); return { matchedCount: r.count }; }
-  const res = await LiveGameMongo.updateOne({ _id: id, status: 'active' }, { $set: set });
-  return { matchedCount: res.matchedCount };
+  const r = await prisma().liveGame.updateMany({ where: { id: s(id), status: 'active' }, data: flattenSet(set) });
+  return { matchedCount: r.count };
 }
 
-// $push moves/sanMoves + $set — с оптимистичным guard moves.$size == plyBefore → matchedCount.
+// push moves/sanMoves + set — с оптимистичным guard «длина moves == plyBefore» → { matchedCount }.
 async function pushMove(id, plyBefore, uci, san, set) {
-  if (usePg()) {
-    const f = flattenSet(set);
-    // array_length(NULL для пустого)=NULL → coalesce к 0. Пишем атомарно одним UPDATE с guard по длине.
-    const rows = await prisma().$executeRaw`
-      UPDATE "livegames"
-      SET "moves" = array_append("moves", ${uci}), "sanMoves" = array_append("sanMoves", ${san}),
-          "fen" = ${f.fen}, "clockWhiteMs" = ${f.clockWhiteMs}, "clockBlackMs" = ${f.clockBlackMs},
-          "clockTurnStartedAt" = ${f.clockTurnStartedAt}, "drawOfferBy" = ${f.drawOfferBy ?? null}, "updatedAt" = now()
-      WHERE "id" = ${s(id)} AND "status" = 'active' AND COALESCE(array_length("moves", 1), 0) = ${plyBefore}`;
-    return { matchedCount: rows };
-  }
-  const res = await LiveGameMongo.updateOne(
-    { _id: id, status: 'active', moves: { $size: plyBefore } },
-    { $push: { moves: uci, sanMoves: san }, $set: set },
-  );
-  return { matchedCount: res.matchedCount };
+  const f = flattenSet(set);
+  // array_length(NULL для пустого)=NULL → coalesce к 0. Пишем атомарно одним UPDATE с guard по длине.
+  const rows = await prisma().$executeRaw`
+    UPDATE "livegames"
+    SET "moves" = array_append("moves", ${uci}), "sanMoves" = array_append("sanMoves", ${san}),
+        "fen" = ${f.fen}, "clockWhiteMs" = ${f.clockWhiteMs}, "clockBlackMs" = ${f.clockBlackMs},
+        "clockTurnStartedAt" = ${f.clockTurnStartedAt}, "drawOfferBy" = ${f.drawOfferBy ?? null}, "updatedAt" = now()
+    WHERE "id" = ${s(id)} AND "status" = 'active' AND COALESCE(array_length("moves", 1), 0) = ${plyBefore}`;
+  return { matchedCount: rows };
 }
 
 module.exports = {
   countOpenChallenges, create, findById, exists, findOpenChallenges, startActive, cancelOwnChallenge,
   findRematchOffer, findActiveForUser, findCreatedForUser, findHistoryForUser, updateActive, pushMove,
-  usePg, _pgRowToDoc: pgRowToDoc,
+  _pgRowToDoc: pgRowToDoc,
 };

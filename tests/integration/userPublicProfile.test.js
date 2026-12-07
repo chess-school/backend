@@ -4,14 +4,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const express = require('express');
-const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const db = require('../helpers/pgTestDb');
 
 process.env.JWT_SECRET = 'integration-test-secret';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_dummy';
 
-let mongo, server, API, User;
+let server, API, userRepo;
 const users = {};
 
 const call = async (method, url, who) => {
@@ -23,14 +22,13 @@ const call = async (method, url, who) => {
 };
 
 const mkUser = async (key, roles) => {
-    const u = await User.create({ firstName: key, lastName: 'T', email: `${key}@t.io`, phone: '+380501112233', password: 'secret123', roles });
+    const u = await userRepo.create({ firstName: key, lastName: 'T', email: `${key}@t.io`, phone: '+380501112233', password: 'secret123', roles });
     users[key] = { u, id: String(u._id), uuid: u.uuid, token: jwt.sign({ id: String(u._id), uuid: u.uuid, roles, sessionTokenVersion: 0 }, process.env.JWT_SECRET) };
     return u;
 };
 
 test.before(async () => {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await db.setup();
     const app = express();
     app.use(express.json());
     app.use((req, res, next) => { req.t = (k) => k; req.language = 'en'; next(); });
@@ -39,16 +37,15 @@ test.before(async () => {
     server = http.createServer(app);
     const port = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
     API = `http://127.0.0.1:${port}/api/v2`;
-    User = require('../../v2/models/User');
+    userRepo = require('../../v2/repositories/user.repo');
 
     await mkUser('Coach', ['COACH']);
     await mkUser('Student', ['USER']);
 });
 
 test.after(async () => {
-    await mongoose.disconnect();
-    await mongo.stop();
-    server.close();
+    await new Promise((r) => server.close(r));
+    await db.teardown();
 });
 
 test('users: авторизованный тренер видит публичный профиль ученика (без секретов)', async () => {

@@ -22,10 +22,13 @@ function getPrisma() {
   if (!_client) {
     const { PrismaClient } = require('@prisma/client');
     const { PrismaPg } = require('@prisma/adapter-pg');
+    // ?schema=... из URL адаптер сам не читает (без опции schema все запросы идут в "public").
+    let schema;
+    try { schema = new URL(process.env.DATABASE_URL).searchParams.get('schema') || undefined; } catch { schema = undefined; }
     const adapter = new PrismaPg({
       connectionString: process.env.DATABASE_URL,
       max: POOL_MAX,
-    });
+    }, schema ? { schema } : undefined);
     _client = new PrismaClient({ adapter });
   }
   return _client;

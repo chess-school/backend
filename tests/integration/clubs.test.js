@@ -3,14 +3,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const express = require('express');
-const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const db = require('../helpers/pgTestDb');
 
 process.env.JWT_SECRET = 'integration-test-secret';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_dummy';
 
-let mongo, server, API, models;
+let server, API, repos;
 const users = {};
 
 // HTTP-вызов с опциональным активным клубом (заголовок X-Club-Id)
@@ -28,14 +27,13 @@ const call = async (method, url, who, body, clubId) => {
 };
 
 const mkUser = async (key, roles) => {
-    const u = await models.User.create({ firstName: key, lastName: 'T', email: `${key}@t.io`, password: 'secret123', roles });
+    const u = await repos.user.create({ firstName: key, lastName: 'T', email: `${key}@t.io`, password: 'secret123', roles });
     users[key] = { u, id: String(u._id), token: jwt.sign({ id: String(u._id), uuid: u.uuid, roles, sessionTokenVersion: 0 }, process.env.JWT_SECRET) };
     return u;
 };
 
 test.before(async () => {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await db.setup();
     const app = express();
     app.use(express.json());
     app.use((req, res, next) => { req.t = (k) => k; req.language = 'en'; next(); });
@@ -45,12 +43,12 @@ test.before(async () => {
     const port = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
     API = `http://127.0.0.1:${port}/api/v2`;
 
-    models = {
-        User: require('../../v2/models/User'),
-        Coach: require('../../v2/models/Coach'),
-        Group: require('../../v2/models/Group'),
-        Club: require('../../v2/models/Club'),
-        ClubMembership: require('../../v2/models/ClubMembership'),
+    repos = {
+        user: require('../../v2/repositories/user.repo'),
+        club: require('../../v2/repositories/club.repo'),
+        membership: require('../../v2/repositories/clubMembership.repo'),
+        coach: require('../../v2/repositories/coach.repo'),
+        siteSettings: require('../../v2/repositories/siteSettings.repo'),
     };
     await mkUser('Owner', ['USER', 'COACH']);
     await mkUser('Owner2', ['USER', 'COACH']);
@@ -58,9 +56,8 @@ test.before(async () => {
 });
 
 test.after(async () => {
-    await mongoose.disconnect();
     if (server) await new Promise((r) => server.close(r));
-    if (mongo) await mongo.stop();
+    await db.teardown();
 });
 
 test('clubs: создание клуба делает создателя владельцем; /clubs/mine возвращает его клубы', async () => {
@@ -78,7 +75,7 @@ test('clubs: создание клуба делает создателя вла�
     assert.equal(mine.data.data[0].club.name, 'Hetman Poznań');
 
     // Членство owner реально создано
-    const m = await models.ClubMembership.findOne({ club: created.data._id, user: users.Owner.id }).lean();
+    const m = await repos.membership.findOneAny(created.data._id, users.Owner.id);
     assert.equal(m.role, 'owner');
 });
 
@@ -100,7 +97,7 @@ test('clubs: чужой клуб не виден в /clubs/mine; детали ч
 });
 
 test('resolveClub: невалидный X-Club-Id → 400; чужой клуб → 403', async () => {
-    await models.Coach.create({ user: users.Owner.u._id });
+    await repos.coach.upsertByUser(users.Owner.id);
     const bad = await call('GET', '/coaches/me/groups', 'Owner', null, 'not-an-id');
     assert.equal(bad.status, 400);
     assert.equal(bad.data.code, 'INVALID_CLUB_ID');
@@ -112,7 +109,7 @@ test('resolveClub: невалидный X-Club-Id → 400; чужой клуб �
 
 test('изоляция групп: группа создаётся в активном клубе и видна только в нём', async () => {
     // Owner состоит и в клубе A (владелец), и добавим его в клуб B как тренера
-    await models.ClubMembership.create({ club: users.Owner2.clubB, user: users.Owner.u._id, role: 'trainer', status: 'active' });
+    await repos.membership.upsert(users.Owner2.clubB, users.Owner.id, { setOnInsert: { role: 'trainer', status: 'active' } });
 
     // Создаём группу в клубе A
     const g = await call('POST', '/groups', 'Owner', { name: 'Juniors A' }, users.Owner.clubA);

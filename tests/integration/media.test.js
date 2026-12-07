@@ -6,21 +6,20 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const express = require('express');
-const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const sharp = require('sharp');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const db = require('../helpers/pgTestDb');
 
 process.env.JWT_SECRET = 'integration-test-secret';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_dummy';
-process.env.STORAGE_DRIVER = 'mongo';
+process.env.STORAGE_DRIVER = 'db';
 
-let mongo, server, ROOT, API, models;
+let server, ROOT, API, repos;
 const users = {};
 const clubs = {};
 
 const mkUser = async (key, roles) => {
-    const u = await models.User.create({ firstName: key, lastName: 'T', email: `${key}@t.io`, password: 'secret123', roles });
+    const u = await repos.user.create({ firstName: key, lastName: 'T', email: `${key}@t.io`, password: 'secret123', roles });
     users[key] = { u, id: String(u._id), token: jwt.sign({ id: String(u._id), uuid: u.uuid, roles, sessionTokenVersion: 0 }, process.env.JWT_SECRET) };
     return u;
 };
@@ -49,8 +48,7 @@ const call = async (method, url, who, clubId) => {
 };
 
 test.before(async () => {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await db.setup();
     const app = express();
     app.use(express.json());
     app.use((req, res, next) => { req.t = (k) => k; req.language = 'en'; next(); });
@@ -61,29 +59,28 @@ test.before(async () => {
     ROOT = `http://127.0.0.1:${port}`;
     API = `${ROOT}/api/v2`;
 
-    models = {
-        User: require('../../v2/models/User'),
-        Club: require('../../v2/models/Club'),
-        ClubMembership: require('../../v2/models/ClubMembership'),
-        MediaAsset: require('../../v2/models/MediaAsset'),
-        MediaBlob: require('../../v2/models/MediaBlob'),
+    repos = {
+        user: require('../../v2/repositories/user.repo'),
+        club: require('../../v2/repositories/club.repo'),
+        membership: require('../../v2/repositories/clubMembership.repo'),
+        coach: require('../../v2/repositories/coach.repo'),
+        siteSettings: require('../../v2/repositories/siteSettings.repo'),
     };
 
     await mkUser('OwnerA', ['USER', 'COACH']);
     await mkUser('OwnerB', ['USER', 'COACH']);
     await mkUser('StudentA', ['USER']);
 
-    clubs.a = await models.Club.create({ name: 'Club A', slug: 'club-a', owner: users.OwnerA.u._id });
-    clubs.b = await models.Club.create({ name: 'Club B', slug: 'club-b', owner: users.OwnerB.u._id });
-    await models.ClubMembership.create({ club: clubs.a._id, user: users.OwnerA.u._id, role: 'owner', status: 'active' });
-    await models.ClubMembership.create({ club: clubs.b._id, user: users.OwnerB.u._id, role: 'owner', status: 'active' });
-    await models.ClubMembership.create({ club: clubs.a._id, user: users.StudentA.u._id, role: 'student', status: 'active' });
+    clubs.a = await repos.club.create({ name: 'Club A', slug: 'club-a', owner: users.OwnerA.id });
+    clubs.b = await repos.club.create({ name: 'Club B', slug: 'club-b', owner: users.OwnerB.id });
+    await repos.membership.upsert(clubs.a._id, users.OwnerA.id, { setOnInsert: { role: 'owner', status: 'active' } });
+    await repos.membership.upsert(clubs.b._id, users.OwnerB.id, { setOnInsert: { role: 'owner', status: 'active' } });
+    await repos.membership.upsert(clubs.a._id, users.StudentA.id, { setOnInsert: { role: 'student', status: 'active' } });
 });
 
 test.after(async () => {
-    await mongoose.disconnect();
     if (server) await new Promise((r) => server.close(r));
-    if (mongo) await mongo.stop();
+    await db.teardown();
 });
 
 test('загрузка картинки 1200×800 → 201, три webp-варианта, основная ссылка = large', async () => {
@@ -134,7 +131,7 @@ test('изоляция удаления: владелец клуба B не уд
     assert.equal(res.status, 404);
     assert.equal(res.data.code, 'MEDIA_NOT_FOUND');
     // Запись клуба A на месте
-    const still = await models.MediaAsset.findById(id).lean();
+    const still = await db.prisma.mediaAsset.findUnique({ where: { id } });
     assert.ok(still, 'медиа клуба A не удалено чужим клубом');
 });
 
@@ -153,7 +150,7 @@ test('удаление владельцем: запись и файл исчез
     assert.equal(del.status, 200);
     assert.equal(del.data.data.deleted, true);
 
-    assert.equal(await models.MediaAsset.findById(id).lean(), null, 'запись удалена');
+    assert.equal(await db.prisma.mediaAsset.findUnique({ where: { id } }), null, 'запись удалена');
     const file = await fetch(ROOT + url);
     assert.equal(file.status, 404, 'файл больше не отдаётся');
 });

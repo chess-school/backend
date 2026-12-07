@@ -1,36 +1,17 @@
-// Слой хранения профилей тренеров (v2 Coach, коллекция coaches) —
-// ШОВ миграции MongoDB → PostgreSQL (strangler, домен 4 Coaching).
-// Переключается флагом COACHING_DB: 'mongo' (по умолчанию) | 'pg'.
+// Слой хранения профилей тренеров (v2 Coach, таблица coaches) — PostgreSQL через Prisma.
 //
-// ВАЖНО: джойн Coach→User делается на уровне ПРИЛОЖЕНИЯ через userRepo (а не Mongoose
-// populate('user')), поэтому работает одинаково при любом сочетании COACHING_DB/USER_DB —
-// это снимает кросс-БД ландмайн и не зависит от того, где лежат пользователи.
+// Джойн Coach→User делается на уровне ПРИЛОЖЕНИЯ через userRepo (не populate('user')).
 //
-// Репозиторий отдаёт данные в форме Mongo-дока Coach:
-//   { _id, club, user, headline, bio, specializations, fideProfile, isVerified,
+// Репозиторий отдаёт данные в форме прежнего Mongo-дока Coach:
+//   { _id, club, user, headline, bio, specializations, fideProfile, isVerified, showOnSite,
 //     platformRating:{average,count}, payoutInfo, createdAt, updatedAt }
 // Методы с суффиксом WithUser возвращают coach.user = публичная карточка пользователя.
-//
-// См. docs/postgres-migration/MIGRATION-PLAN.md (домен 4, coaching).
 
-const mongoose = require('mongoose');
-const CoachMongo = require('../models/Coach');
+const prisma = require('../lib/prisma');
+const { newId } = require('../lib/id');
 const userRepo = require('./user.repo');
 
-const usePg = () => String(process.env.COACHING_DB || 'mongo').toLowerCase() === 'pg';
-
-let _prisma = null;
-const prisma = () => {
-  if (!_prisma) {
-    const { PrismaClient } = require('@prisma/client');
-    _prisma = require('../lib/prisma')();
-  }
-  return _prisma;
-};
-
-const newId = () => new mongoose.Types.ObjectId().toString();
-
-// PG-строка -> форма Mongo-дока Coach.
+// PG-строка -> форма дока Coach.
 const pgRowToDoc = (r) => r && {
   _id: r.id,
   club: r.clubId ?? undefined,
@@ -47,7 +28,7 @@ const pgRowToDoc = (r) => r && {
   updatedAt: r.updatedAt,
 };
 
-// Поля публичной карточки пользователя для populate('user') (как в catalog/getMe/club).
+// Поля публичной карточки пользователя (как в catalog/getMe/club).
 const USER_CARD = (u) => u && {
   _id: u._id, uuid: u.uuid, firstName: u.firstName, lastName: u.lastName, avatarUrl: u.avatarUrl,
 };
@@ -63,7 +44,7 @@ async function attachUsers(coaches) {
   return coaches;
 }
 
-// --- Поля localized/прочие для PG-записи (undefined-поля не трогаем) ---
+// --- Поля для PG-записи (undefined-поля не трогаем) ---
 const COACH_SETTABLE = ['headline', 'bio', 'specializations', 'fideProfile', 'isVerified', 'showOnSite', 'platformRating', 'payoutInfo', 'club'];
 const pgSetData = (set) => {
   const d = {};
@@ -81,35 +62,35 @@ const pgSetData = (set) => {
   return d;
 };
 
+const catalogWhere = ({ isVerified, clubId, userIds } = {}) => ({
+  ...(isVerified !== undefined ? { isVerified } : {}),
+  ...(clubId ? { clubId: String(clubId) } : {}),
+  ...(userIds ? { userId: { in: userIds.map(String) } } : {}),
+});
+
 // =====================================================================
 
 async function findByUser(userId) {
-  if (usePg()) return pgRowToDoc(await prisma().coach.findUnique({ where: { userId: String(userId) } })) || null;
-  return CoachMongo.findOne({ user: userId }).lean();
+  return pgRowToDoc(await prisma().coach.findUnique({ where: { userId: String(userId) } })) || null;
 }
 
 async function findById(id) {
-  if (usePg()) return pgRowToDoc(await prisma().coach.findUnique({ where: { id: String(id) } })) || null;
-  return CoachMongo.findById(id).lean();
+  return pgRowToDoc(await prisma().coach.findUnique({ where: { id: String(id) } })) || null;
 }
 
 async function existsById(id) {
-  if (usePg()) return !!(await prisma().coach.findUnique({ where: { id: String(id) }, select: { id: true } }));
-  return !!(await CoachMongo.exists({ _id: id }));
+  return !!(await prisma().coach.findUnique({ where: { id: String(id) }, select: { id: true } }));
 }
 
-// [{ _id, user }] по массиву id (chat.service select('user')).
+// [{ _id, user }] по массиву id (chat.service).
 async function findByIds(ids) {
   const list = (ids || []).map(String);
-  if (usePg()) {
-    const rows = await prisma().coach.findMany({ where: { id: { in: list } }, select: { id: true, userId: true } });
-    return rows.map((r) => ({ _id: r.id, user: r.userId }));
-  }
-  return CoachMongo.find({ _id: { $in: list } }).select('user').lean();
+  const rows = await prisma().coach.findMany({ where: { id: { in: list } }, select: { id: true, userId: true } });
+  return rows.map((r) => ({ _id: r.id, user: r.userId }));
 }
 
 // Прикладной джойн: подставить doc[field] (ссылка на Coach) = coach-док с user-карточкой.
-// Батч через findByIds+attachUsers. Замена Mongoose populate({ path: field, populate: { path: 'user' } }).
+// Батч через findByIds+attachUsers.
 async function attachCoachField(docs, field = 'coach') {
   const list = (Array.isArray(docs) ? docs : [docs]).filter(Boolean);
   if (!list.length) return docs;
@@ -125,11 +106,8 @@ async function attachCoachField(docs, field = 'coach') {
 async function findManyByIds(ids) {
   const list = [...new Set((ids || []).map(String))];
   if (!list.length) return [];
-  if (usePg()) {
-    const rows = await prisma().coach.findMany({ where: { id: { in: list } } });
-    return rows.map(pgRowToDoc);
-  }
-  return CoachMongo.find({ _id: { $in: list } }).lean();
+  const rows = await prisma().coach.findMany({ where: { id: { in: list } } });
+  return rows.map(pgRowToDoc);
 }
 
 // Профиль тренера с подставленным user (getMyCoachProfile).
@@ -140,97 +118,53 @@ async function findByUserWithUser(userId) {
   return coach;
 }
 
-// Upsert по user: $set полей + $setOnInsert { user, club? }. Возвращает coach-док.
+// Upsert по user: обновить поля set; при создании — { user, club? }. Возвращает coach-док.
 async function upsertByUser(userId, { set = {}, club } = {}) {
-  if (usePg()) {
-    const data = pgSetData(set);
-    const created = await prisma().coach.upsert({
-      where: { userId: String(userId) },
-      update: data,
-      create: {
-        id: newId(),
-        userId: String(userId),
-        ...(club !== undefined ? { clubId: club } : {}),
-        ...data,
-      },
-    });
-    return pgRowToDoc(created);
-  }
-  return CoachMongo.findOneAndUpdate(
-    { user: userId },
-    { $set: set, ...(club ? { $setOnInsert: { club } } : {}) },
-    { new: true, upsert: true, setDefaultsOnInsert: true },
-  ).lean();
+  const data = pgSetData(set);
+  const row = await prisma().coach.upsert({
+    where: { userId: String(userId) },
+    update: data,
+    create: {
+      id: newId(),
+      userId: String(userId),
+      ...(club !== undefined ? { clubId: club } : {}),
+      ...data,
+    },
+  });
+  return pgRowToDoc(row);
 }
 
 // Пометить верифицированным (БЕЗ upsert). -> coach-док | null, если профиля нет.
 async function setVerifiedByUser(userId) {
-  if (usePg()) {
-    try {
-      return pgRowToDoc(await prisma().coach.update({ where: { userId: String(userId) }, data: { isVerified: true } }));
-    } catch (e) {
-      if (e.code === 'P2025') return null;
-      throw e;
-    }
+  try {
+    return pgRowToDoc(await prisma().coach.update({ where: { userId: String(userId) }, data: { isVerified: true } }));
+  } catch (e) {
+    if (e.code === 'P2025') return null;
+    throw e;
   }
-  return CoachMongo.findOneAndUpdate({ user: userId }, { isVerified: true }, { new: true }).lean();
 }
 
 // Каталог тренеров: фильтр { isVerified?, clubId?, userIds? }, сортировка по
 // platformRating.average desc, с подставленным user, БЕЗ payoutInfo. Пагинация.
-async function findCatalog({ isVerified, clubId, userIds } = {}, { skip = 0, limit = 10 } = {}) {
-  let coaches;
-  if (usePg()) {
-    const where = {
-      ...(isVerified !== undefined ? { isVerified } : {}),
-      ...(clubId ? { clubId: String(clubId) } : {}),
-      ...(userIds ? { userId: { in: userIds.map(String) } } : {}),
-    };
-    const rows = await prisma().coach.findMany({
-      where, orderBy: { platformRatingAverage: 'desc' }, skip, take: limit,
-    });
-    coaches = rows.map(pgRowToDoc);
-  } else {
-    const query = {
-      ...(isVerified !== undefined ? { isVerified } : {}),
-      ...(clubId ? { club: clubId } : {}),
-      ...(userIds ? { user: { $in: userIds } } : {}),
-    };
-    coaches = await CoachMongo.find(query)
-      .sort({ 'platformRating.average': -1 }).skip(skip).limit(limit).lean();
-  }
-  for (const c of coaches) delete c.payoutInfo; // как select('-payoutInfo')
+async function findCatalog(filter = {}, { skip = 0, limit = 10 } = {}) {
+  const rows = await prisma().coach.findMany({
+    where: catalogWhere(filter), orderBy: { platformRatingAverage: 'desc' }, skip, take: limit,
+  });
+  const coaches = rows.map(pgRowToDoc);
+  for (const c of coaches) delete c.payoutInfo;
   await attachUsers(coaches);
   return coaches;
 }
 
-async function countCatalog({ isVerified, clubId, userIds } = {}) {
-  if (usePg()) {
-    return prisma().coach.count({
-      where: {
-        ...(isVerified !== undefined ? { isVerified } : {}),
-        ...(clubId ? { clubId: String(clubId) } : {}),
-        ...(userIds ? { userId: { in: userIds.map(String) } } : {}),
-      },
-    });
-  }
-  return CoachMongo.countDocuments({
-    ...(isVerified !== undefined ? { isVerified } : {}),
-    ...(clubId ? { club: clubId } : {}),
-    ...(userIds ? { user: { $in: userIds } } : {}),
-  });
+async function countCatalog(filter = {}) {
+  return prisma().coach.count({ where: catalogWhere(filter) });
 }
 
 // Тренеры клуба с подставленным user (club.controller, публичная витрина).
-// Только видимые на сайте (showOnSite !== false; старые записи без поля считаем видимыми).
+// Только видимые на сайте (showOnSite !== false).
 async function findByClubWithUser(clubId, limit = 12) {
-  let coaches;
-  if (usePg()) {
-    const rows = await prisma().coach.findMany({ where: { clubId: String(clubId), showOnSite: { not: false } }, take: limit });
-    coaches = rows.map(pgRowToDoc);
-  } else {
-    coaches = await CoachMongo.find({ club: clubId, showOnSite: { $ne: false } }).limit(limit).lean();
-  }
+  const rows = await prisma().coach.findMany({ where: { clubId: String(clubId), showOnSite: { not: false } }, take: limit });
+  const coaches = rows.map(pgRowToDoc);
   await attachUsers(coaches);
   return coaches;
 }
@@ -239,6 +173,5 @@ module.exports = {
   findByUser, findById, existsById, findByIds, findByUserWithUser,
   upsertByUser, setVerifiedByUser,
   findCatalog, countCatalog, findByClubWithUser, attachUsers, attachCoachField, findManyByIds,
-  usePg,
   _pgRowToDoc: pgRowToDoc,
 };

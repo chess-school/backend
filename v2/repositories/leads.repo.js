@@ -1,17 +1,8 @@
-// leads.repo.js — хранение заявок на пробное (Lead). Шов MongoDB → PostgreSQL (strangler).
-// Флаг MISC_DB: 'mongo' (по умолчанию) | 'pg'. Наружу — форма Mongo-дока Lead.
+// leads.repo.js — хранение заявок на пробное (Lead) в PostgreSQL (Prisma).
+// Наружу — историческая форма документа Lead ({ _id, club, consent:{at,ip}, ... }).
 
-const mongoose = require('mongoose');
-const LeadMongo = require('../models/Lead');
-
-const usePg = () => String(process.env.MISC_DB || 'mongo').toLowerCase() === 'pg';
-
-let _prisma = null;
-const prisma = () => {
-  if (!_prisma) { const { PrismaClient } = require('@prisma/client'); _prisma = require('../lib/prisma')(); }
-  return _prisma;
-};
-const newId = () => new mongoose.Types.ObjectId().toString();
+const prisma = require('../lib/prisma');
+const { newId } = require('../lib/id');
 const s = (v) => (v == null ? v : String(v));
 
 // PG-строка → форма Mongo-дока.
@@ -39,43 +30,30 @@ const docToPg = (d) => ({
 });
 
 async function create(data) {
-  if (usePg()) {
-    const row = await prisma().lead.create({ data: { id: newId(), ...docToPg(data) } });
-    return pgRowToDoc(row);
-  }
-  return (await LeadMongo.create(data)).toObject();
+  const row = await prisma().lead.create({ data: { id: newId(), ...docToPg(data) } });
+  return pgRowToDoc(row);
 }
 
 async function listByClub(clubId, { status } = {}) {
-  if (usePg()) {
-    const rows = await prisma().lead.findMany({
-      where: { clubId: s(clubId), ...(status ? { status } : {}) },
-      orderBy: { createdAt: 'desc' }, take: 500,
-    });
-    return rows.map(pgRowToDoc);
-  }
-  return LeadMongo.find({ club: clubId, ...(status ? { status } : {}) }).sort({ createdAt: -1 }).limit(500).lean();
+  const rows = await prisma().lead.findMany({
+    where: { clubId: s(clubId), ...(status ? { status } : {}) },
+    orderBy: { createdAt: 'desc' }, take: 500,
+  });
+  return rows.map(pgRowToDoc);
 }
 
 async function countNew(clubId) {
-  if (usePg()) return prisma().lead.count({ where: { clubId: s(clubId), status: 'new' } });
-  return LeadMongo.countDocuments({ club: clubId, status: 'new' });
+  return prisma().lead.count({ where: { clubId: s(clubId), status: 'new' } });
 }
 
 // Обновить заявку ТОЛЬКО в рамках своего клуба (изоляция). Возвращает обновлённый док или null.
 async function updateInClub(clubId, id, patch) {
-  const allowed = {};
-  for (const k of ['status', 'note', 'lostReason']) if (patch[k] !== undefined) allowed[k] = patch[k];
-  if (patch.assignee !== undefined) allowed.assignee = patch.assignee;
-  if (usePg()) {
-    const data = {};
-    for (const k of ['status', 'note', 'lostReason']) if (allowed[k] !== undefined) data[k] = allowed[k];
-    if (allowed.assignee !== undefined) data.assigneeId = allowed.assignee ? s(allowed.assignee) : null;
-    const res = await prisma().lead.updateMany({ where: { id: s(id), clubId: s(clubId) }, data });
-    if (!res.count) return null;
-    return pgRowToDoc(await prisma().lead.findUnique({ where: { id: s(id) } }));
-  }
-  return LeadMongo.findOneAndUpdate({ _id: id, club: clubId }, { $set: allowed }, { new: true }).lean();
+  const data = {};
+  for (const k of ['status', 'note', 'lostReason']) if (patch[k] !== undefined) data[k] = patch[k];
+  if (patch.assignee !== undefined) data.assigneeId = patch.assignee ? s(patch.assignee) : null;
+  const res = await prisma().lead.updateMany({ where: { id: s(id), clubId: s(clubId) }, data });
+  if (!res.count) return null;
+  return pgRowToDoc(await prisma().lead.findUnique({ where: { id: s(id) } }));
 }
 
-module.exports = { create, listByClub, countNew, updateInClub, usePg };
+module.exports = { create, listByClub, countNew, updateInClub };

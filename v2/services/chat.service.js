@@ -8,7 +8,7 @@
 // Чужая комната неотличима от несуществующей: 404 ROOM_NOT_FOUND, без утечки факта существования.
 // Каждое изменение (REST или сокет) пишется в БД и рассылается участникам через chatRealtime.
 
-const mongoose = require('mongoose');
+const { isValidId } = require('../lib/id');
 const userRepo = require('../repositories/user.repo'); // шов identity (mongo|pg по USER_DB)
 const coachRepo = require('../repositories/coach.repo'); // шов coaching (mongo|pg по COACHING_DB)
 const contractRepo = require('../repositories/trainingContract.repo'); // шов coaching
@@ -17,7 +17,6 @@ const chatMessageRepo = require('../repositories/chatMessage.repo'); // шов m
 const { badRequest, forbidden, notFound, unprocessable } = require('../utils/apiError');
 const { emitToUsers } = require('./chatRealtime');
 
-const { ObjectId } = mongoose.Types;
 
 const CHAT_STATUSES = ['pending_payment', 'pending_approval', 'active', 'completed'];
 const MEMBER_CARD = ['uuid', 'firstName', 'lastName', 'avatarUrl'];
@@ -69,7 +68,7 @@ const canChat = async (user, otherId) => {
 
 /** Комната, где user — участник; иначе 404 */
 const findMyRoom = async (user, roomId) => {
-    if (!ObjectId.isValid(roomId)) throw badRequest('Invalid room id.', 'INVALID_ID');
+    if (!isValidId(roomId)) throw badRequest('Invalid room id.', 'INVALID_ID');
     const room = await chatRoomRepo.findMyRoom(roomId, user.id);
     if (!room) throw notFound('Chat room not found.', 'ROOM_NOT_FOUND');
     return room;
@@ -134,7 +133,7 @@ const normalizeContext = (context) => {
 
 /** Найти или создать комнату с otherId — идемпотентно: { room, created } */
 const openRoom = async (user, { userId: otherId, context }) => {
-    if (!ObjectId.isValid(otherId)) throw badRequest('Invalid user id.', 'INVALID_ID');
+    if (!isValidId(otherId)) throw badRequest('Invalid user id.', 'INVALID_ID');
     if (String(otherId) === String(user.id)) throw badRequest('You cannot start a chat with yourself.', 'CHAT_WITH_SELF');
     if (!(await userRepo.existsById(otherId))) throw notFound('User not found.', 'USER_NOT_FOUND');
     if (!(await canChat(user, otherId))) {
@@ -173,7 +172,7 @@ const listMessages = async (user, roomId, { before, limit } = {}) => {
     const size = Math.max(1, Math.min(PAGE_MAX, Number(limit) || PAGE_DEFAULT));
     let pivot = null;
     if (before) {
-        if (!ObjectId.isValid(before)) throw badRequest('Invalid cursor.', 'INVALID_CURSOR');
+        if (!isValidId(before)) throw badRequest('Invalid cursor.', 'INVALID_CURSOR');
         pivot = await chatMessageRepo.findPivot(before, roomId);
         if (!pivot) throw badRequest('Invalid cursor.', 'INVALID_CURSOR');
     }

@@ -1,4 +1,5 @@
-// Unit: Glicko-2 (эталон из статьи Гликмана), пересчёт после партии, категории контроля времени, модели
+// Unit: Glicko-2 (эталон из статьи Гликмана), пересчёт после партии, категории контроля времени,
+// дефолты хранения (users/livegames в PostgreSQL — через тестовую схему pgTestDb)
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { glicko2, rateGame, expectedScore, isProvisional, DEFAULT_RATING } = require('../../v2/utils/ratingCalculator');
@@ -69,19 +70,26 @@ test('контроль времени: пресеты Lichess и категор�
     assert.equal(PRESETS.length, 9);
 });
 
-test('модели: рейтинги по умолчанию 1500/350/0.06 во всех категориях; LiveGame валидирует поля', () => {
+test('хранение: рейтинги по умолчанию 1500/350/0.06 во всех категориях; LiveGame — дефолты и валидация полей', async (t) => {
+    // Раньше проверялось на Mongoose-моделях без БД (new User()/validateSync). Теперь дефолты и типы
+    // задаёт схема Prisma, поэтому проверяем через репозитории на тестовой схеме PostgreSQL.
     process.env.JWT_SECRET = process.env.JWT_SECRET || 'unit';
-    const User = require('../../v2/models/User');
-    const LiveGame = require('../../v2/models/LiveGame');
-    const u = new User({ firstName: 'A', lastName: 'B', email: 'a@b.io', password: 'x' });
+    const db = require('../helpers/pgTestDb');
+    await db.setup();
+    t.after(() => db.teardown());
+    const userRepo = require('../../v2/repositories/user.repo');
+    const liveGameRepo = require('../../v2/repositories/liveGame.repo');
+    const { Chess } = require('chess.js');
+
+    const u = await userRepo.create({ firstName: 'A', lastName: 'B', email: 'a@b.io', password: 'x' });
     for (const speed of ['bullet', 'blitz', 'rapid', 'classical']) {
-        assert.deepEqual(u.ratings[speed].toObject(), { rating: 1500, rd: 350, vol: 0.06, games: 0 });
+        assert.deepEqual(u.ratings[speed], { rating: 1500, rd: 350, vol: 0.06, games: 0 });
     }
-    const game = new LiveGame({ createdBy: u._id, timeControl: { type: 'blitz', initialSeconds: 180, incrementSeconds: 2 } });
+    const game = await liveGameRepo.create({ createdBy: u._id, timeControl: { type: 'blitz', initialSeconds: 180, incrementSeconds: 2 } });
     assert.equal(game.status, 'created');
-    assert.equal(game.fen, LiveGame.START_FEN);
-    assert.equal(game.validateSync(), undefined);
-    const bad = new LiveGame({ createdBy: u._id, timeControl: { type: 'hyper', initialSeconds: 10, incrementSeconds: 99 }, endReason: 'rage_quit' });
-    const errors = Object.keys(bad.validateSync().errors);
-    assert.deepEqual(errors.sort(), ['endReason', 'timeControl.incrementSeconds', 'timeControl.initialSeconds', 'timeControl.type']);
+    assert.equal(game.fen, new Chess().fen());
+    // Категория контроля — enum в БД: неизвестная отклоняется. (Mongoose дополнительно проверял
+    // диапазоны initial/incrementSeconds и enum endReason — в схеме PG это Int/String без ограничений;
+    // диапазоны контроля валидирует buildTimeControl, см. тест выше.)
+    await assert.rejects(liveGameRepo.create({ createdBy: u._id, timeControl: { type: 'hyper', initialSeconds: 10, incrementSeconds: 99 }, endReason: 'rage_quit' }));
 });

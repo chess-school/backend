@@ -509,7 +509,9 @@ enum ClubStatus {
 
 enum MembershipRole {
   owner
+  admin
   trainer
+  manager
   student
   parent
 }
@@ -735,7 +737,7 @@ enum MediaKind {
 }
 
 enum MediaStorage {
-  mongo
+  db // байты в таблице mediablobs (драйвер по умолчанию)
   s3
 }
 
@@ -917,7 +919,7 @@ model MediaAsset {
   width        Int          @default(0)
   height       Int          @default(0)
   size         Int          @default(0)
-  storage      MediaStorage @default(mongo)
+  storage      MediaStorage @default(db)
   variants     Json? // { thumb, medium, large }
   url          String?
   uploadedById String?

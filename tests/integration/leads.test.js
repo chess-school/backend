@@ -4,19 +4,18 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const express = require('express');
-const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const db = require('../helpers/pgTestDb');
 
 process.env.JWT_SECRET = 'integration-test-secret';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_dummy';
 
-let mongo, server, API, models;
+let server, API, repos;
 const users = {};
 const clubs = {};
 
 const mkUser = async (key, roles) => {
-    const u = await models.User.create({ firstName: key, lastName: 'T', email: `${key}@t.io`, password: 'secret123', roles });
+    const u = await repos.user.create({ firstName: key, lastName: 'T', email: `${key}@t.io`, password: 'secret123', roles });
     users[key] = { u, id: String(u._id), token: jwt.sign({ id: String(u._id), uuid: u.uuid, roles, sessionTokenVersion: 0 }, process.env.JWT_SECRET) };
     return u;
 };
@@ -35,8 +34,7 @@ const call = async (method, url, { who, clubId, body } = {}) => {
 };
 
 test.before(async () => {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await db.setup();
     const app = express();
     app.use(express.json());
     app.use((req, res, next) => { req.t = (k) => k; req.language = 'en'; next(); });
@@ -46,25 +44,25 @@ test.before(async () => {
     const port = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
     API = `http://127.0.0.1:${port}/api/v2`;
 
-    models = {
-        User: require('../../v2/models/User'),
-        Club: require('../../v2/models/Club'),
-        ClubMembership: require('../../v2/models/ClubMembership'),
-        Lead: require('../../v2/models/Lead'),
+    repos = {
+        user: require('../../v2/repositories/user.repo'),
+        club: require('../../v2/repositories/club.repo'),
+        membership: require('../../v2/repositories/clubMembership.repo'),
+        coach: require('../../v2/repositories/coach.repo'),
+        siteSettings: require('../../v2/repositories/siteSettings.repo'),
     };
 
     await mkUser('Owner', ['USER', 'COACH']);
     await mkUser('Owner2', ['USER', 'COACH']);
-    clubs.a = await models.Club.create({ name: 'Club A', slug: 'club-a', owner: users.Owner.u._id });
-    clubs.b = await models.Club.create({ name: 'Club B', slug: 'club-b', owner: users.Owner2.u._id });
-    await models.ClubMembership.create({ club: clubs.a._id, user: users.Owner.u._id, role: 'owner', status: 'active' });
-    await models.ClubMembership.create({ club: clubs.b._id, user: users.Owner2.u._id, role: 'owner', status: 'active' });
+    clubs.a = await repos.club.create({ name: 'Club A', slug: 'club-a', owner: users.Owner.id });
+    clubs.b = await repos.club.create({ name: 'Club B', slug: 'club-b', owner: users.Owner2.id });
+    await repos.membership.upsert(clubs.a._id, users.Owner.id, { setOnInsert: { role: 'owner', status: 'active' } });
+    await repos.membership.upsert(clubs.b._id, users.Owner2.id, { setOnInsert: { role: 'owner', status: 'active' } });
 });
 
 test.after(async () => {
-    await mongoose.disconnect();
     if (server) await new Promise((r) => server.close(r));
-    if (mongo) await mongo.stop();
+    await db.teardown();
 });
 
 test('публично: заявка создаётся (consent + контакт), honeypot и отсутствие consent/контакта отвергаются', async () => {

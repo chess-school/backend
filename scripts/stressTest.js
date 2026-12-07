@@ -8,7 +8,7 @@
 // Меряет: задержку сервера (RTT от make_move до ack), успешные ходы в секунду (RPS),
 // рассинхроны FEN (локальная доска vs. ответ сервера) и ошибки по кодам. В конце — отчёт.
 //
-// Боты создаются временными в той же MongoDB (MONGO_URI), им выдаётся валидный JWT
+// Боты создаются временными в той же PostgreSQL (DATABASE_URL), им выдаётся валидный JWT
 // (та же подпись, что у логина), а по завершении боты и их партии удаляются.
 //
 // Запуск (сервер уже слушает SERVER_URL):
@@ -16,13 +16,13 @@
 //   node scripts/stressTest.js --minutes 5 --increment 3 --rated false
 
 require('dotenv').config();
-const mongoose = require('mongoose');
+const bcrypt = require('bcrypt');
+const { newId } = require('../v2/lib/id');
 const jwt = require('jsonwebtoken');
 const { io } = require('socket.io-client');
 const { Chess } = require('chess.js');
 
-const TestUser = require('../v2/models/User');
-const LiveGame = require('../v2/models/LiveGame');
+const prisma = require('../v2/lib/prisma')();
 
 // ------------------------------------------------------------------ конфиг
 const arg = (name, def) => {
@@ -189,24 +189,27 @@ class Bot {
 // ------------------------------------------------------------------ сид / очистка
 const seedBots = async (n) => {
     const stamp = Date.now().toString(36);
+    const password = await bcrypt.hash('stress-test-not-a-real-login', 4);
     const docs = Array.from({ length: n }, (_, i) => ({
+        id: newId(),
         firstName: 'StressBot',
         lastName: `#${i}`,
         email: `${EMAIL_PREFIX}${stamp}-${i}@stress.local`,
-        password: 'stress-test-not-a-real-login',
+        password,
         emailVerified: true,
     }));
-    const users = await TestUser.insertMany(docs);
+    await prisma.user.createMany({ data: docs });
+    const users = docs.map((d) => ({ ...d, _id: d.id }));
     const secret = process.env.JWT_SECRET;
     if (!secret) throw new Error('JWT_SECRET не задан в .env');
     return users.map((u) => new Bot(u, jwt.sign({ id: String(u._id), sessionTokenVersion: 0 }, secret, { expiresIn: '1h' })));
 };
 
 const cleanup = async (bots) => {
-    const ids = bots.map((b) => new mongoose.Types.ObjectId(b.userId));
-    const games = await LiveGame.deleteMany({ $or: [{ createdBy: { $in: ids } }, { whitePlayer: { $in: ids } }, { blackPlayer: { $in: ids } }] });
-    const users = await TestUser.deleteMany({ _id: { $in: ids } });
-    console.log(`\n🧹 Очистка: удалено ботов ${users.deletedCount}, партий ${games.deletedCount}`);
+    const ids = bots.map((b) => String(b.userId));
+    const games = await prisma.liveGame.deleteMany({ where: { OR: [{ createdById: { in: ids } }, { whitePlayerId: { in: ids } }, { blackPlayerId: { in: ids } }] } });
+    const users = await prisma.user.deleteMany({ where: { id: { in: ids } } });
+    console.log(`\n🧹 Очистка: удалено ботов ${users.count}, партий ${games.count}`);
 };
 
 // ------------------------------------------------------------------ отчёт
@@ -241,17 +244,15 @@ const report = (elapsedMs) => {
 // ------------------------------------------------------------------ main
 const main = async () => {
     // Защита: скрипт создаёт реальных пользователей-ботов в БД. Не даём случайно запустить
-    // его против боевой базы — нужен либо локальный/тестовый MONGO_URI, либо явный флаг.
-    const uri = process.env.MONGO_URI || '';
+    // его против боевой базы — нужна либо локальная/тестовая DATABASE_URL, либо явный флаг.
+    const uri = process.env.DATABASE_URL || '';
     const looksLocalOrTest = /localhost|127\.0\.0\.1|test|stress/i.test(uri);
     const forced = process.argv.includes('--i-know-this-is-prod');
     if (!looksLocalOrTest && !forced) {
-        console.error('✋ MONGO_URI не похож на локальную/тестовую базу. Нагрузочный тест создаёт реальных пользователей.');
-        console.error('   Укажите тестовую БД в MONGO_URI или, осознанно, добавьте флаг --i-know-this-is-prod.');
+        console.error('✋ DATABASE_URL не похож на локальную/тестовую базу. Нагрузочный тест создаёт реальных пользователей.');
+        console.error('   Укажите тестовую БД в DATABASE_URL или, осознанно, добавьте флаг --i-know-this-is-prod.');
         process.exit(1);
     }
-    console.log(`→ Подключение к MongoDB…`);
-    await mongoose.connect(process.env.MONGO_URI);
     console.log(`→ Создание ${CONFIG.sockets} ботов…`);
     const bots = await seedBots(CONFIG.sockets);
 
@@ -294,7 +295,7 @@ const main = async () => {
         bots.forEach((b) => b.teardown());
         await new Promise((r) => setTimeout(r, 300));
         await cleanup(bots);
-        await mongoose.disconnect();
+        await prisma.$disconnect();
         process.exit(0);
     }
 };

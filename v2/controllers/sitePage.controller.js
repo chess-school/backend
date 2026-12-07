@@ -11,7 +11,7 @@
 //   DELETE /site/pages/:slug      — удалить страницу.
 // Запись (PUT/publish/DELETE) — только owner (см. site.routes requireOwner).
 
-const mongoose = require('mongoose');
+const { isValidId } = require('../lib/id');
 const clubRepo = require('../repositories/club.repo'); // шов tenant (mongo|pg по TENANT_DB)
 const membershipRepo = require('../repositories/clubMembership.repo'); // шов tenant
 const sitePageRepo = require('../repositories/sitePage.repo'); // шов misc (mongo|pg по MISC_DB)
@@ -27,7 +27,7 @@ const resolvePublicClub = async (req) => {
         return clubRepo.findActiveBySlug(slug);
     }
     const headerId = req.headers['x-club-id'];
-    if (headerId && req.user && req.user.id && mongoose.Types.ObjectId.isValid(String(headerId))) {
+    if (headerId && req.user && req.user.id && isValidId(String(headerId))) {
         const member = await membershipRepo.findActive(headerId, req.user.id);
         if (member) return clubRepo.findActiveById(headerId);
     }

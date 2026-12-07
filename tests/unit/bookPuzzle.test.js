@@ -1,12 +1,12 @@
 // Unit: упражнение оцифрованной книги -> документ Puzzle (v2/services/bookPuzzle.service.js)
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Types } = require('mongoose');
+const { newId } = require('../../v2/lib/id');
 const { exerciseToPuzzle, puzzleIdFor, BOOK_PUZZLE_RATING } = require('../../v2/services/bookPuzzle.service');
 
-const book = { _id: new Types.ObjectId(), title: 'Tal: 300 exercises', status: 'draft' };
+const book = { _id: newId(), title: 'Tal: 300 exercises', status: 'draft' };
 const exercise = (overrides = {}) => ({
-    _id: new Types.ObjectId(),
+    _id: newId(),
     number: 131,
     title: 'Exercise 131',
     fen: '4rrk1/1pqnbppp/pNbpp3/P7/4P3/4B1P1/1PP2PBP/R2QR1K1 b - - 0 15',

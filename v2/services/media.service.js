@@ -2,14 +2,14 @@
 //
 // Загруженное изображение сжимается в WebP и раскладывается на размеры thumb/medium/large
 // (не увеличивая оригинал и не дублируя одинаковые размеры). Каждый вариант кладётся в хранилище
-// (storage: mongo или S3/R2), в MediaAsset сохраняются только метаданные и ссылки.
+// (storage: db или S3/R2), в MediaAsset сохраняются только метаданные и ссылки.
 //
 // sharp подгружается лениво и с мягким фолбэком: если пакет недоступен — оригинал сохраняется
 // как единственный вариант, фича не падает (но без сжатия/ресайза).
 // Анимированные GIF не ресайзим в webp (убило бы анимацию) — храним оригинал как есть.
 
 const crypto = require('crypto');
-const MediaAsset = require('../models/MediaAsset');
+const mediaRepo = require('../repositories/media.repo');
 const storage = require('./storage');
 const { unprocessable } = require('../utils/apiError');
 
@@ -103,7 +103,7 @@ const createFromUpload = async ({ club, userId, file, alt }) => {
     const largest = variants.large || variants.medium || variants.thumb;
     const totalSize = Object.values(variants).reduce((sum, v) => sum + (v.size || 0), 0);
 
-    const asset = await MediaAsset.create({
+    return mediaRepo.createAsset({
         club,
         kind: 'image',
         mimeType,
@@ -118,18 +118,13 @@ const createFromUpload = async ({ club, userId, file, alt }) => {
         url: largest?.url || '',
         uploadedBy: userId,
     });
-
-    return asset.toObject();
 };
 
 /** Лента медиатеки клуба (свежие сверху). */
 const list = async ({ club, page = 1, limit = 40 }) => {
     const p = Math.max(1, parseInt(page, 10) || 1);
     const l = Math.min(100, Math.max(1, parseInt(limit, 10) || 40));
-    const [items, total] = await Promise.all([
-        MediaAsset.find({ club }).sort({ createdAt: -1 }).skip((p - 1) * l).limit(l).lean(),
-        MediaAsset.countDocuments({ club }),
-    ]);
+    const { items, total } = await mediaRepo.listAssets(club, { skip: (p - 1) * l, limit: l });
     return { items, total, page: p, limit: l };
 };
 
@@ -137,7 +132,7 @@ const list = async ({ club, page = 1, limit = 40 }) => {
 const remove = async (asset) => {
     const keys = Object.values(asset.variants || {}).map((v) => v && v.key).filter(Boolean);
     try { await storage.remove(keys); } catch { /* файлы могли быть уже удалены — запись всё равно убираем */ }
-    await MediaAsset.deleteOne({ _id: asset._id });
+    await mediaRepo.deleteAsset(asset._id);
 };
 
 /** Публичная форма записи для API/фронта. */

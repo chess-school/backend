@@ -10,7 +10,6 @@
 //   COACH — только студенты по своим контрактам (TrainingContract.coach = его профиль Coach);
 //   студент — только своя карточка (GET /students/me).
 
-const mongoose = require('mongoose');
 const userRepo = require('../repositories/user.repo'); // шов identity (mongo|pg по USER_DB)
 const coachRepo = require('../repositories/coach.repo'); // шов coaching (mongo|pg по COACHING_DB)
 const courseRepo = require('../repositories/course.repo'); // шов content (mongo|pg по CONTENT_DB)
@@ -22,7 +21,6 @@ const assignmentRepo = require('../repositories/assignment.repo'); // шов lea
 const scheduleRepo = require('../repositories/schedule.repo'); // шов learning
 const { badRequest, forbidden, notFound, conflict, unprocessable } = require('../utils/apiError');
 
-const { ObjectId } = mongoose.Types;
 
 // Публичные поля пользователя в ответах модуля (без пароля, токенов и т.п.)
 const STUDENT_FIELDS = 'uuid firstName lastName email phone avatarUrl createdAt';
@@ -279,7 +277,7 @@ const enrollStudent = async (scope, payload) => {
     // Тренер записи: сам тренер (только на свой курс) или, для админа, указанный/первый автор курса
     let coachId;
     if (scope.isAdmin) {
-        coachId = payload.coachId ? new ObjectId(payload.coachId) : course.authors[0];
+        coachId = payload.coachId ? String(payload.coachId) : course.authors[0];
         if (!coachId) throw unprocessable('The course has no authors; pass coachId.', 'COACH_REQUIRED');
         if (!(await coachRepo.existsById(coachId))) throw notFound('Coach not found.', 'COACH_NOT_FOUND');
     } else {

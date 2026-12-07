@@ -1,17 +1,19 @@
-// Integration: движок онлайн-партий на настоящей MongoDB (in-memory) с фейковыми часами и таймерами —
+// Integration: движок онлайн-партий на настоящем PostgreSQL (своя схема на файл) с фейковыми часами и таймерами —
 // списание времени и инкремент, флаг по серверному таймеру, нелегальные/чужие ходы, мат и рейтинг,
 // ничья, сдача, отмена, восстановление после перезапуска, гонка двух ходов.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const mongoose = require('mongoose');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const db = require('../helpers/pgTestDb');
+const { newId } = require('../../v2/lib/id');
 
+// pgTestDb подгружает .env (там REDIS_URL) — движок гоняем в некластерном режиме, как и раньше
+delete process.env.REDIS_URL;
 process.env.JWT_SECRET = 'integration-test-secret';
 
 const { createGameManager, hasMatingMaterial } = require('../../v2/services/play/gameManager');
 const { Chess } = require('chess.js');
 
-let mongo, LiveGame, User;
+let liveGameRepo, userRepo;
 const users = {};
 
 // ---- фейковое время
@@ -39,12 +41,12 @@ const makeManager = (overrides = {}) => createGameManager({ ...fake, emitToGame:
 let manager;
 
 const newGame = async ({ minutes = 3, increment = 2, rated = true, speed = 'blitz' } = {}) => {
-    const doc = await LiveGame.create({
+    const doc = await liveGameRepo.create({
         whitePlayer: users.W._id, blackPlayer: users.B._id, createdBy: users.W._id, status: 'active', isRated: rated,
         timeControl: { type: speed, initialSeconds: minutes * 60, incrementSeconds: increment },
         clock: { whiteMs: minutes * 60000, blackMs: minutes * 60000, turnStartedAt: null }, startedAt: new Date(clockNow),
     });
-    manager.activate(doc.toObject());
+    manager.activate(doc);
     return String(doc._id);
 };
 const W = () => String(users.W._id);
@@ -54,18 +56,16 @@ const rejects = async (promise, code) => {
 };
 
 test.before(async () => {
-    mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
-    LiveGame = require('../../v2/models/LiveGame');
-    User = require('../../v2/models/User');
-    await Promise.all([LiveGame.syncIndexes(), User.syncIndexes()]);
+    await db.setup();
+    liveGameRepo = require('../../v2/repositories/liveGame.repo');
+    userRepo = require('../../v2/repositories/user.repo');
     for (const [key, name] of [['W', 'White'], ['B', 'Black'], ['S', 'Stranger']]) {
-        users[key] = await User.create({ firstName: name, lastName: 'P', email: `${key}@play.io`, password: 'secret123' });
+        users[key] = await userRepo.create({ firstName: name, lastName: 'P', email: `${key}@play.io`, password: 'secret123' });
     }
 });
 test.beforeEach(() => { manager = makeManager(); timers = []; events.length = 0; });
 test.afterEach(() => manager.shutdown());
-test.after(async () => { await mongoose.disconnect(); await mongo.stop(); });
+test.after(async () => { await db.teardown(); });
 
 test('часы: до первых ходов обоих стоят; затем списывается время хода и добавляется инкремент', async () => {
     const id = await newGame({ minutes: 3, increment: 2 });
@@ -84,7 +84,7 @@ test('часы: до первых ходов обоих стоят; затем �
     const snap = await manager.snapshot(id);
     assert.equal(snap.clock.whiteMs, 179000 - 1500, 'у стороны, чей ход, время тикает');
     assert.equal(snap.clock.blackMs, 172000);
-    const doc = await LiveGame.findById(id).lean();
+    const doc = await liveGameRepo.findById(id);
     assert.deepEqual(doc.moves, ['e2e4', 'e7e5', 'g1f3', 'b8c6']);
     assert.deepEqual(doc.sanMoves, ['e4', 'e5', 'Nf3', 'Nc6']);
     assert.equal(doc.clock.blackMs, 172000);
@@ -99,9 +99,9 @@ test('нелегальный ход, чужой ход, не игрок, бит�
     await rejects(manager.move(id, W(), 'e2e4', 3), 'STALE_POSITION');
     await manager.move(id, W(), 'e2e4', 0);
     await rejects(manager.move(id, W(), 'd2d4'), 'NOT_YOUR_TURN');
-    const doc = await LiveGame.findById(id).lean();
+    const doc = await liveGameRepo.findById(id);
     assert.deepEqual(doc.moves, ['e2e4']);
-    await rejects(manager.move(new mongoose.Types.ObjectId().toString(), W(), 'e2e4'), 'GAME_NOT_FOUND');
+    await rejects(manager.move(newId(), W(), 'e2e4'), 'GAME_NOT_FOUND');
 });
 
 test('гонка: два одновременных хода одного игрока — принят ровно один', async () => {
@@ -109,7 +109,7 @@ test('гонка: два одновременных хода одного игр
     const results = await Promise.allSettled([manager.move(id, W(), 'e2e4'), manager.move(id, W(), 'd2d4')]);
     assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
     assert.equal(results.find((r) => r.status === 'rejected').reason.code, 'NOT_YOUR_TURN');
-    assert.equal((await LiveGame.findById(id).lean()).moves.length, 1);
+    assert.equal((await liveGameRepo.findById(id)).moves.length, 1);
 });
 
 test('флаг по серверному таймеру: поражение по времени и пересчёт рейтинга', async () => {
@@ -117,9 +117,9 @@ test('флаг по серверному таймеру: поражение по
     await manager.move(id, W(), 'e2e4');
     await manager.move(id, B(), 'e7e5');
     await advance(59000);
-    assert.equal((await LiveGame.findById(id).lean()).status, 'active');
+    assert.equal((await liveGameRepo.findById(id)).status, 'active');
     await advance(1500);
-    const doc = await LiveGame.findById(id).lean();
+    const doc = await liveGameRepo.findById(id);
     assert.equal(doc.status, 'finished');
     assert.equal(doc.winner, 'black');
     assert.equal(doc.endReason, 'timeout');
@@ -127,7 +127,7 @@ test('флаг по серверному таймеру: поражение по
     assert.ok(doc.ratingChanges.black > 0 && doc.ratingChanges.white < 0);
     const over = events.find((e) => e.ev === 'game_over' && e.id === id);
     assert.equal(over.p.winner, 'black');
-    const [w, b] = await Promise.all([User.findById(users.W._id).lean(), User.findById(users.B._id).lean()]);
+    const [w, b] = await Promise.all([userRepo.findById(users.W._id), userRepo.findById(users.B._id)]);
     assert.equal(w.ratings.bullet.games, 1);
     assert.equal(b.ratings.bullet.rating, 1500 + doc.ratingChanges.black);
     assert.equal(w.ratings.blitz.games, 0, 'другие категории не тронуты');
@@ -140,7 +140,7 @@ test('ход после падения флага не засчитываетс�
     await manager.move(id, B(), 'e7e5');
     clockNow += 61000;
     await rejects(manager.move(id, W(), 'g1f3'), 'TIME_UP');
-    const doc = await LiveGame.findById(id).lean();
+    const doc = await liveGameRepo.findById(id);
     assert.deepEqual([doc.status, doc.winner, doc.endReason, doc.moves.length], ['finished', 'black', 'timeout', 2]);
     assert.equal(doc.ratingChanges.white, null, 'товарищеская — без рейтинга');
 });
@@ -148,7 +148,7 @@ test('ход после падения флага не засчитываетс�
 test('мат (детский мат наоборот): победа, рейтинг; дальнейшие ходы — GAME_NOT_ACTIVE', async () => {
     const id = await newGame({ rated: true, speed: 'rapid', minutes: 10, increment: 0 });
     for (const [who, uci] of [[W, 'f2f3'], [B, 'e7e5'], [W, 'g2g4'], [B, 'd8h4']]) await manager.move(id, who(), uci);
-    const doc = await LiveGame.findById(id).lean();
+    const doc = await liveGameRepo.findById(id);
     assert.deepEqual([doc.winner, doc.endReason], ['black', 'checkmate']);
     assert.match(doc.pgn, /Qh4#/);
     assert.ok(doc.ratings.black.after > doc.ratings.black.before);
@@ -167,10 +167,10 @@ test('ничья: предложение, ход соперника отклон
     await rejects(manager.acceptDraw(id, W()), 'NO_DRAW_OFFER');
     await manager.offerDraw(id, W());
     await manager.declineDraw(id, B());
-    assert.equal((await LiveGame.findById(id).lean()).drawOfferBy, null);
+    assert.equal((await liveGameRepo.findById(id)).drawOfferBy, null);
     await manager.offerDraw(id, W());
     await manager.offerDraw(id, B());                          // встречное — согласие
-    const doc = await LiveGame.findById(id).lean();
+    const doc = await liveGameRepo.findById(id);
     assert.deepEqual([doc.status, doc.winner, doc.endReason], ['finished', 'draw', 'draw_agreement']);
 });
 
@@ -179,20 +179,20 @@ test('сдача; сдача до первых ходов — отмена бе�
     await manager.move(id, W(), 'e2e4');
     await manager.move(id, B(), 'c7c5');
     await manager.resign(id, B());
-    let doc = await LiveGame.findById(id).lean();
+    let doc = await liveGameRepo.findById(id);
     assert.deepEqual([doc.winner, doc.endReason], ['white', 'resignation']);
 
     id = await newGame();
     await manager.resign(id, W());
-    doc = await LiveGame.findById(id).lean();
+    doc = await liveGameRepo.findById(id);
     assert.deepEqual([doc.status, doc.endReason, doc.ratingChanges.white], ['aborted', 'aborted', null]);
 
     id = await newGame();
     await manager.move(id, W(), 'e2e4');
     await advance(29000);
-    assert.equal((await LiveGame.findById(id).lean()).status, 'active');
+    assert.equal((await liveGameRepo.findById(id)).status, 'active');
     await advance(2000);                                        // чёрные не сделали первый ход за 30 с
-    assert.equal((await LiveGame.findById(id).lean()).status, 'aborted');
+    assert.equal((await liveGameRepo.findById(id)).status, 'aborted');
 
     id = await newGame();
     await manager.move(id, W(), 'e2e4');
@@ -215,7 +215,7 @@ test('перезапуск сервера: партия и часы восста
     assert.equal(snap.clock.blackMs, 180000 - 7000, 'время чёрных шло, пока сервер лежал');
     assert.equal(snap.clock.whiteMs, 176000);
     await restarted.move(id, B(), 'b8c6');
-    assert.deepEqual((await LiveGame.findById(id).lean()).sanMoves, ['e4', 'e5', 'Nf3', 'Nc6']);
+    assert.deepEqual((await liveGameRepo.findById(id)).sanMoves, ['e4', 'e5', 'Nf3', 'Nc6']);
     restarted.shutdown();
 
     clockNow += 10 * 60000;                                     // долгий простой: флаг белых упал

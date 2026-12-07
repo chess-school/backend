@@ -9,7 +9,7 @@
 // первую запись, а вебхуки лишь уточняют реальное время входа/выхода и ловят тех, кто подключился к
 // медиа без обращения к нашему бэкенду. Нет живой сессии — событие просто игнорируется.
 
-const mongoose = require('mongoose');
+const { isValidId } = require('../../lib/id');
 const classroomRepo = require('../../repositories/classroomSession.repo'); // шов play (mongo|pg по PLAY_DB)
 
 const ROOM_PREFIX = 'classroom-';
@@ -25,10 +25,10 @@ const liveSessionForRoom = async (roomName) => {
     if (!ref) return null;
     if (ref.startsWith(LESSON_PREFIX)) {
         const eventId = ref.slice(LESSON_PREFIX.length);
-        if (!mongoose.Types.ObjectId.isValid(eventId)) return null;
+        if (!isValidId(eventId)) return null;
         return classroomRepo.findLiveBySchedule(eventId);
     }
-    if (!mongoose.Types.ObjectId.isValid(ref)) return null;
+    if (!isValidId(ref)) return null;
     return classroomRepo.findLiveByGroup(ref);
 };
 
@@ -58,7 +58,7 @@ const handleLivekitEvent = async (event) => {
 
     switch (event.event) {
         case 'participant_joined': {
-            if (!identity || !mongoose.Types.ObjectId.isValid(identity)) return { ignored: 'bad-identity' };
+            if (!identity || !isValidId(identity)) return { ignored: 'bad-identity' };
             const role = parseRole(event.participant.metadata);
             // Атомарно: обновить существующую запись либо добавить новую (параллельные вебхуки не затирают)
             await classroomRepo.joinAttendance(session._id, identity, role, now);
@@ -66,7 +66,7 @@ const handleLivekitEvent = async (event) => {
         }
         case 'participant_left':
         case 'participant_connection_aborted': {
-            if (!identity || !mongoose.Types.ObjectId.isValid(identity)) return { ignored: 'bad-identity' };
+            if (!identity || !isValidId(identity)) return { ignored: 'bad-identity' };
             await classroomRepo.markLeft(session._id, identity, now);
             return { ok: 'left' };
         }

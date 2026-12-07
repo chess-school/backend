@@ -8,6 +8,7 @@ const { ApiError } = require('../utils/apiError');
  *   Prisma P2002 (unique)    -> 409
  *   Prisma P2025 (не найдено)-> 404
  *   Prisma P2023/P2007       -> 400 (некорректное значение/формат поля)
+ *   PrismaClientValidationError -> 400
  *   битый JSON в теле        -> 400
  *   всё остальное            -> 500 без деталей (подробности только в логе сервера)
  */
@@ -44,6 +45,10 @@ const toResponse = (error, res) => {
         if (error.code === 'P2023' || error.code === 'P2007') {
             return { status: 400, body: { msg: localize(res, 'INVALID_ID', 'Invalid value.', { path: '' }), code: 'INVALID_ID' } };
         }
+    }
+    // Значение неподходящего типа/формата дошло до Prisma (раньше это ловила mongoose-валидация) — 400, без деталей схемы
+    if (error && error.name === 'PrismaClientValidationError') {
+        return { status: 400, body: { msg: localize(res, 'VALIDATION_ERROR', 'Validation failed.'), code: 'VALIDATION_ERROR' } };
     }
     if (error && error.type === 'entity.parse.failed') {
         return { status: 400, body: { msg: localize(res, 'MALFORMED_JSON', 'Malformed JSON in request body.'), code: 'MALFORMED_JSON' } };

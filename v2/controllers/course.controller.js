@@ -41,6 +41,25 @@ async function buildAccess(req) {
     return { isAdmin: false, userId, coachId: null, groupIds };
 }
 
+// Проверки, которые раньше делала mongoose-схема Course (enum level/language, price.amount >= 0).
+const LEVELS = ['beginner', 'intermediate', 'advanced', 'expert'];
+const LANGUAGES = ['en', 'uk', 'pl'];
+const courseFieldsError = ({ level, language, price }) => {
+    if (level !== undefined && level !== null && level !== '' && !LEVELS.includes(level)) {
+        return { msg: `Invalid level. Must be one of: ${LEVELS.join(', ')}.`, code: 'INVALID_LEVEL' };
+    }
+    if (language !== undefined && !LANGUAGES.includes(language)) {
+        return { msg: `Invalid language. Must be one of: ${LANGUAGES.join(', ')}.`, code: 'INVALID_LANGUAGE' };
+    }
+    if (price !== undefined && price !== null) {
+        const amount = typeof price === 'object' ? price.amount : price;
+        if (amount !== undefined && !(typeof amount === 'number' && Number.isFinite(amount) && amount >= 0)) {
+            return { msg: 'Invalid price: amount must be a number >= 0.', code: 'INVALID_PRICE' };
+        }
+    }
+    return null;
+};
+
 // =================================================================
 //                 ПРИВАТНЫЕ ЭКШЕНЫ ДЛЯ ТРЕНЕРОВ
 // =================================================================
@@ -62,6 +81,8 @@ const createCourse = async (req, res) => {
     if (visibility !== undefined && !VISIBILITIES.includes(visibility)) {
         return res.status(400).json({ msg: `Invalid visibility. Must be one of: ${VISIBILITIES.join(', ')}.`, code: 'INVALID_VISIBILITY' });
     }
+    const fieldsErr = courseFieldsError({ level, language, price });
+    if (fieldsErr) return res.status(400).json(fieldsErr);
 
     // Контент-конструктор (Фаза A): новый формат {version,chapters[blocks]} валидируем и храним каноном.
     // Легаси-массив модулей — пропускаем как есть (обратная совместимость).
@@ -135,6 +156,8 @@ const updateCourse = async (req, res) => {
     if (updateData.visibility !== undefined && !VISIBILITIES.includes(updateData.visibility)) {
         return res.status(400).json({ msg: `Invalid visibility. Must be one of: ${VISIBILITIES.join(', ')}.`, code: 'INVALID_VISIBILITY' });
     }
+    const updErr = courseFieldsError(updateData);
+    if (updErr) return res.status(400).json(updErr);
 
     // Контент-конструктор (Фаза A): валидируем новый формат modules; легаси проходит как есть.
     if (updateData.modules !== undefined && isNewContent(updateData.modules)) {

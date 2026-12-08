@@ -317,6 +317,7 @@ model SiteSettings {
   socials Json? // { facebook, instagram, twitter, youtube, telegram }
   menu    Json? // [{ key, label, path, hidden, order }]
   theme   Json? // { mode: 'light'|'dark' } — тема публичного сайта клуба (выбирает владелец)
+  offer   Json? // { kind: 'none'|'free_trial'|'discount'|'consultation', discountPercent?, note? } — предложение новичкам
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -958,6 +959,8 @@ model Lead {
   level         String? // new | rules | tournaments
   format        String? // offline | online
   preferredTime String?
+  contactChannel String? // telegram | whatsapp | phone | email — как удобно связаться
+  offerKind     String? // какое предложение клуба было на сайте в момент заявки (снимок)
   coachId       String? // Coach.id (если пришли с профиля тренера)
   groupId       String?
   status        LeadStatus @default(new)

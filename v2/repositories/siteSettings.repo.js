@@ -15,6 +15,7 @@ const pgRowToDoc = (r) => r && ({
   socials: r.socials ?? undefined,
   menu: r.menu ?? undefined,
   theme: r.theme ?? undefined,
+  offer: r.offer ?? undefined,
   createdAt: r.createdAt,
   updatedAt: r.updatedAt,
 });
@@ -43,6 +44,8 @@ async function upsertByClub(clubId, patch) {
     socials: patch.socials ? mergeObj(cur?.socials, patch.socials) : cur?.socials ?? undefined,
     menu: patch.menu !== undefined ? patch.menu : cur?.menu ?? undefined,
     theme: patch.theme ? mergeObj(cur?.theme, patch.theme) : cur?.theme ?? undefined,
+    // offer заменяется целиком: при смене вида предложения старые поля (discountPercent) не должны оставаться
+    offer: patch.offer ? patch.offer : cur?.offer ?? undefined,
   };
   const row = cur
     ? await prisma().siteSettings.update({ where: { clubId: String(clubId) }, data: next })

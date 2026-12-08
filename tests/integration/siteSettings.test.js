@@ -172,3 +172,25 @@ test('PATCH роль: участник-не-владелец → 403 NOT_CLUB_OW
     const pub = await call('GET', '/site/settings?slug=chess-cocks');
     assert.equal(pub.data.data.siteName, 'Chess Cocks Academy');
 });
+
+test('offer: по умолчанию none; владелец ставит скидку, смена вида убирает старые поля, мусор отбрасывается', async () => {
+    const def = await call('GET', '/site/settings?slug=chess-cocks');
+    assert.deepEqual(def.data.data.offer, { kind: 'none' });
+
+    const disc = await call('PATCH', '/site/settings', 'Stranger', { offer: { kind: 'discount', discountPercent: 30, note: '  For siblings too  ' } }, clubs.cocks._id);
+    assert.equal(disc.status, 200);
+    assert.deepEqual(disc.data.data.public.offer, { kind: 'discount', discountPercent: 30, note: 'For siblings too' });
+
+    const trial = await call('PATCH', '/site/settings', 'Stranger', { offer: { kind: 'free_trial' } }, clubs.cocks._id);
+    assert.deepEqual(trial.data.data.public.offer, { kind: 'free_trial' }, 'discountPercent и note не остались от прошлого');
+
+    const junk = await call('PATCH', '/site/settings', 'Stranger', { offer: { kind: 'free_money', discountPercent: 999 } }, clubs.cocks._id);
+    assert.deepEqual(junk.data.data.public.offer, { kind: 'none' });
+
+    const badPct = await call('PATCH', '/site/settings', 'Stranger', { offer: { kind: 'discount', discountPercent: 500 } }, clubs.cocks._id);
+    assert.equal(badPct.data.data.public.offer.discountPercent, 50, 'процент вне 1..100 → 50');
+
+    // Другие поля настроек PATCH с offer не трогает
+    const pub = await call('GET', '/site/settings?slug=chess-cocks');
+    assert.equal(pub.data.data.siteName, 'Chess Cocks Academy');
+});

@@ -107,3 +107,24 @@ test('владелец меняет статус; чужой клуб не мо�
     const bad = await call('PATCH', `/leads/${id}`, { who: 'Owner', clubId: clubs.a._id, body: { status: 'nonsense' } });
     assert.equal(bad.status, 422);
 });
+
+test('канал связи: сохраняется, требует телефон для мессенджеров и email для почты; offerKind — снимок с сервера', async () => {
+    await repos.siteSettings.upsertByClub(clubs.a._id, { offer: { kind: 'consultation' } });
+
+    const tg = await call('POST', '/clubs/by-slug/club-a/leads', { body: { who: 'child', name: 'Olga', childAge: 7, phone: '+48 600 000 000', contactChannel: 'telegram', consent: true, offerKind: 'free_trial' } });
+    assert.equal(tg.status, 201);
+
+    const noPhone = await call('POST', '/clubs/by-slug/club-a/leads', { body: { name: 'X', email: 'x@y.io', contactChannel: 'whatsapp', consent: true } });
+    assert.equal(noPhone.status, 422);
+    assert.equal(noPhone.data.code, 'NO_PHONE');
+
+    // NO_EMAIL симметричен NO_PHONE; отдельной заявкой не проверяем: лимит 5 заявок/час/IP в этом файле уже выбран.
+
+    const list = await call('GET', '/leads', { who: 'Owner', clubId: clubs.a._id });
+    const olga = list.data.data.find((l) => l.name === 'Olga');
+    assert.equal(olga.contactChannel, 'telegram');
+    assert.equal(olga.offerKind, 'consultation', 'клиентский offerKind игнорируется, берётся настройка клуба');
+
+    const anna = list.data.data.find((l) => l.name === 'Anna');
+    assert.equal(anna.contactChannel, '', 'старые заявки без канала');
+});

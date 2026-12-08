@@ -23,6 +23,7 @@ const PLATFORM_DEFAULTS = {
     socials: {},
     menu: [],
     theme: { mode: 'light' },
+    offer: { kind: 'none' },
 };
 
 // Чистим соцсети от пустых значений, чтобы фронт не рисовал «пустые» иконки.
@@ -32,6 +33,21 @@ const cleanSocials = (s) => {
     for (const [k, v] of Object.entries(s.toObject ? s.toObject() : s)) {
         if (v && String(v).trim()) out[k] = String(v).trim();
     }
+    return out;
+};
+
+// Предложение клуба новичкам (что написано на кнопке записи и в форме). Политика клуба:
+// бесплатное пробное, скидка на первое занятие, консультация или просто запись.
+const OFFER_KINDS = ['none', 'free_trial', 'discount', 'consultation'];
+const cleanOffer = (o) => {
+    const kind = o && OFFER_KINDS.includes(o.kind) ? o.kind : 'none';
+    const out = { kind };
+    if (kind === 'discount') {
+        const p = Math.floor(Number(o.discountPercent));
+        out.discountPercent = p >= 1 && p <= 100 ? p : 50;
+    }
+    const note = o && typeof o.note === 'string' ? o.note.trim().slice(0, 160) : '';
+    if (note) out.note = note;
     return out;
 };
 
@@ -72,6 +88,7 @@ const buildPublic = (club, s) => {
             .sort((a, b) => (a.order || 0) - (b.order || 0))
             .map((m) => ({ key: m.key || m.path, label: m.label, path: m.path })),
         theme: { mode: (s && s.theme?.mode === 'dark') ? 'dark' : 'light' },
+        offer: cleanOffer(s && s.offer),
     };
 };
 
@@ -158,6 +175,8 @@ const updateSettings = async (req, res) => {
         patch.theme = { mode: b.theme.mode === 'dark' ? 'dark' : 'light' };
     }
 
+    if (b.offer && typeof b.offer === 'object') patch.offer = cleanOffer(b.offer);
+
     const settings = await siteSettingsRepo.upsertByClub(req.club, patch);
 
     // Цвет бренда — в документ клуба (его читает публичная витрина и шапка)
@@ -171,4 +190,4 @@ const updateSettings = async (req, res) => {
     res.json({ data: { settings, public: buildPublic(club, settings) } });
 };
 
-module.exports = { getSettings, getAdminSettings, updateSettings, buildPublic, PLATFORM_DEFAULTS };
+module.exports = { getSettings, getAdminSettings, updateSettings, buildPublic, cleanOffer, PLATFORM_DEFAULTS };

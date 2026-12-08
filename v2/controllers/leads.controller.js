@@ -5,12 +5,17 @@ const leadsRepo = require('../repositories/leads.repo');
 const clubRepo = require('../repositories/club.repo');
 const coachRepo = require('../repositories/coach.repo');
 const userRepo = require('../repositories/user.repo');
+const siteSettingsRepo = require('../repositories/siteSettings.repo');
+const { cleanOffer } = require('./site.controller');
 const { notify } = require('../services/notify');
 const { stripTags } = require('../services/sitePage.service');
 
 const clean = (v, max) => stripTags(typeof v === 'string' ? v : '', max);
 const LEVELS = ['new', 'rules', 'tournaments'];
 const FORMATS = ['offline', 'online'];
+// Как удобно связаться. Мессенджеры и звонок идут по номеру телефона, email — по почте.
+const CHANNELS = ['telegram', 'whatsapp', 'phone', 'email'];
+const PHONE_CHANNELS = ['telegram', 'whatsapp', 'phone'];
 
 // Простой лимит частоты в памяти процесса (не кластер-wide, но отсекает бот-флуд): 5 заявок/час/IP.
 const hits = new Map();
@@ -43,6 +48,9 @@ const createPublic = async (req, res) => {
   const phone = clean(b.phone, 40);
   if (!name) return res.status(422).json({ msg: 'Name is required.', code: 'VALIDATION_ERROR' });
   if (!email && !phone) return res.status(422).json({ msg: 'Provide an email or a phone number.', code: 'NO_CONTACT' });
+  const contactChannel = CHANNELS.includes(b.contactChannel) ? b.contactChannel : '';
+  if (PHONE_CHANNELS.includes(contactChannel) && !phone) return res.status(422).json({ msg: 'Provide a phone number for this contact method.', code: 'NO_PHONE' });
+  if (contactChannel === 'email' && !email) return res.status(422).json({ msg: 'Provide an email for this contact method.', code: 'NO_EMAIL' });
   if (b.consent !== true && b.consent !== 'true') return res.status(422).json({ msg: 'Consent to data processing is required.', code: 'NO_CONSENT' });
 
   const who = b.who === 'child' ? 'child' : 'self';
@@ -63,6 +71,9 @@ const createPublic = async (req, res) => {
     level: LEVELS.includes(b.level) ? b.level : '',
     format: FORMATS.includes(b.format) ? b.format : '',
     preferredTime: clean(b.preferredTime, 120),
+    contactChannel,
+    // Снимок предложения берём с сервера, а не от клиента: клуб видит, на какое предложение откликнулись.
+    offerKind: cleanOffer((await siteSettingsRepo.findByClub(club._id))?.offer).kind,
     coach: coachId,
     status: 'new',
     consent: { at: new Date(), ip },

@@ -214,3 +214,17 @@ test('createCourse с кривым visibility — 400', async () => {
     assert.equal(bad.status, 400);
     assert.equal(bad.data.code, 'INVALID_VISIBILITY');
 });
+
+test('публикация: курс без уроков → 422 COURSE_EMPTY; с уроком — публикуется', async () => {
+    const empty = await repos.course.create({ title: 'Empty', description: 'd', authors: [annaCoach._id], status: 'draft', visibility: 'public', modules: { version: 1, chapters: [] } });
+    const r = await call('PATCH', `/courses/${empty._id}/status`, 'Anna', { status: 'published' });
+    assert.equal(r.status, 422);
+    assert.equal(r.data.code, 'COURSE_EMPTY');
+
+    const full = await repos.course.create({
+        title: 'Full', description: 'd', authors: [annaCoach._id], status: 'draft', visibility: 'public',
+        modules: { version: 1, chapters: [{ id: 'ch1', title: 'Intro', blocks: [{ id: 'b1', type: 'text', text: 'Hello' }] }] },
+    });
+    const ok = await call('PATCH', `/courses/${full._id}/status`, 'Anna', { status: 'published' });
+    assert.equal(ok.status, 200);
+});

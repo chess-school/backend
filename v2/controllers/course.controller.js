@@ -211,6 +211,19 @@ const updateCourseStatus = async (req, res) => {
         return res.status(403).json({ msg: 'You must have a coach profile to manage courses.', code: 'COACH_PROFILE_REQUIRED' });
     }
 
+    // Пустой курс публиковать нельзя: ученик купит/откроет курс без единого урока.
+    if (status === 'published') {
+        const existing = await courseRepo.findById(courseId);
+        const isAuthor = existing && (existing.authors || []).map(String).includes(String(coachProfile._id));
+        if (isAuthor) {
+            const content = normalizeCourseContent(existing.modules);
+            const hasLesson = content.chapters.some((ch) => Array.isArray(ch.blocks) && ch.blocks.length > 0);
+            if (!hasLesson) {
+                return res.status(422).json({ msg: 'Add at least one chapter with content before publishing.', code: 'COURSE_EMPTY' });
+            }
+        }
+    }
+
     const course = await courseRepo.updateStatusByAuthor(courseId, coachProfile._id, status);
 
     if (!course) {

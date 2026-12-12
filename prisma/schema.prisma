@@ -961,6 +961,7 @@ model Lead {
   preferredTime String?
   contactChannel String? // telegram | whatsapp | phone | email — как удобно связаться
   offerKind     String? // какое предложение клуба было на сайте в момент заявки (снимок)
+  offerPercent  Int? // процент скидки из того же снимка (если offerKind = discount)
   coachId       String? // Coach.id (если пришли с профиля тренера)
   groupId       String?
   status        LeadStatus @default(new)

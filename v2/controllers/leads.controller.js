@@ -7,8 +7,12 @@ const coachRepo = require('../repositories/coach.repo');
 const userRepo = require('../repositories/user.repo');
 const siteSettingsRepo = require('../repositories/siteSettings.repo');
 const { cleanOffer } = require('./site.controller');
+const { getClient: getRedis } = require('../services/play/redis');
 const { notify } = require('../services/notify');
 const { stripTags } = require('../services/sitePage.service');
+
+// Снимок предложения в заявке: вид + процент скидки (если скидка).
+const offerSnapshot = (o) => ({ offerKind: o.kind, offerPercent: o.kind === 'discount' ? o.discountPercent : undefined });
 
 const clean = (v, max) => stripTags(typeof v === 'string' ? v : '', max);
 const LEVELS = ['new', 'rules', 'tournaments'];
@@ -17,16 +21,36 @@ const FORMATS = ['offline', 'online'];
 const CHANNELS = ['telegram', 'whatsapp', 'phone', 'email'];
 const PHONE_CHANNELS = ['telegram', 'whatsapp', 'phone'];
 
-// Простой лимит частоты в памяти процесса (не кластер-wide, но отсекает бот-флуд): 5 заявок/час/IP.
+// Лимит частоты: 5 заявок/час/IP. Бэкенд работает кластером pm2 (несколько процессов), поэтому
+// счётчик в Redis — общий для всех процессов. Без REDIS_URL (тесты/dev) — счётчик в памяти процесса.
+const LEAD_LIMIT = Number(process.env.LEADS_RATE_LIMIT) || 5;
+const LEAD_WINDOW_S = 60 * 60;
 const hits = new Map();
-const rateLimited = (ip) => {
+const rateLimitedLocal = (ip) => {
   const now = Date.now();
-  const since = now - 60 * 60 * 1000;
+  const since = now - LEAD_WINDOW_S * 1000;
   const arr = (hits.get(ip) || []).filter((t) => t > since);
-  if (arr.length >= 5) { hits.set(ip, arr); return true; }
+  if (arr.length >= LEAD_LIMIT) { hits.set(ip, arr); return true; }
   arr.push(now); hits.set(ip, arr);
   return false;
 };
+const rateLimited = async (ip) => {
+  const redis = getRedis();
+  if (!redis) return rateLimitedLocal(ip);
+  try {
+    const key = `leads:rate:${ip}`;
+    const n = await redis.incr(key);
+    if (n === 1) await redis.expire(key, LEAD_WINDOW_S);
+    return n > LEAD_LIMIT;
+  } catch {
+    return rateLimitedLocal(ip); // Redis недоступен — не роняем приём заявок
+  }
+};
+
+// Контакты: email — обычная форма адреса; телефон — цифры с допустимыми разделителями, 7–15 цифр (E.164).
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const validEmail = (v) => EMAIL_RE.test(v);
+const validPhone = (v) => /^\+?[\d\s().-]+$/.test(v) && (v.match(/\d/g) || []).length >= 7 && (v.match(/\d/g) || []).length <= 15;
 
 /** @route POST /api/v2/clubs/by-slug/:slug/leads — ПУБЛИЧНАЯ заявка на пробное. */
 const createPublic = async (req, res) => {
@@ -38,7 +62,7 @@ const createPublic = async (req, res) => {
   // req.ip учитывает trust proxy (server.js: 1 хоп — nginx). Сырой X-Forwarded-For подделывается клиентом,
   // и по его первому значению антиспам обходился сменой заголовка.
   const ip = String(req.ip || '');
-  if (rateLimited(ip)) return res.status(429).json({ msg: 'Too many requests. Please try again later.', code: 'RATE_LIMITED' });
+  if (await rateLimited(ip)) return res.status(429).json({ msg: 'Too many requests. Please try again later.', code: 'RATE_LIMITED' });
 
   const club = await clubRepo.findActiveBySlug(String(req.params.slug || '').toLowerCase());
   if (!club) return res.status(404).json({ msg: 'Club not found.', code: 'CLUB_NOT_FOUND' });
@@ -48,6 +72,8 @@ const createPublic = async (req, res) => {
   const phone = clean(b.phone, 40);
   if (!name) return res.status(422).json({ msg: 'Name is required.', code: 'VALIDATION_ERROR' });
   if (!email && !phone) return res.status(422).json({ msg: 'Provide an email or a phone number.', code: 'NO_CONTACT' });
+  if (email && !validEmail(email)) return res.status(422).json({ msg: 'Enter a valid email address.', code: 'BAD_EMAIL' });
+  if (phone && !validPhone(phone)) return res.status(422).json({ msg: 'Enter a valid phone number.', code: 'BAD_PHONE' });
   const contactChannel = CHANNELS.includes(b.contactChannel) ? b.contactChannel : '';
   if (PHONE_CHANNELS.includes(contactChannel) && !phone) return res.status(422).json({ msg: 'Provide a phone number for this contact method.', code: 'NO_PHONE' });
   if (contactChannel === 'email' && !email) return res.status(422).json({ msg: 'Provide an email for this contact method.', code: 'NO_EMAIL' });
@@ -73,7 +99,7 @@ const createPublic = async (req, res) => {
     preferredTime: clean(b.preferredTime, 120),
     contactChannel,
     // Снимок предложения берём с сервера, а не от клиента: клуб видит, на какое предложение откликнулись.
-    offerKind: cleanOffer((await siteSettingsRepo.findByClub(club._id))?.offer).kind,
+    ...offerSnapshot(cleanOffer((await siteSettingsRepo.findByClub(club._id))?.offer)),
     coach: coachId,
     status: 'new',
     consent: { at: new Date(), ip },

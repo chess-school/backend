@@ -175,7 +175,16 @@ const updateSettings = async (req, res) => {
         patch.theme = { mode: b.theme.mode === 'dark' ? 'dark' : 'light' };
     }
 
-    if (b.offer && typeof b.offer === 'object') patch.offer = cleanOffer(b.offer);
+    if (b.offer && typeof b.offer === 'object') {
+        // Скидку не подменяем молча: клуб должен рекламировать ровно тот процент, который выбрал.
+        if (b.offer.kind === 'discount') {
+            const p = Number(b.offer.discountPercent);
+            if (!Number.isInteger(p) || p < 1 || p > 100 || b.offer.discountPercent === '' || b.offer.discountPercent == null) {
+                return res.status(422).json({ msg: 'Discount must be a whole number from 1 to 100.', code: 'BAD_DISCOUNT' });
+            }
+        }
+        patch.offer = cleanOffer(b.offer);
+    }
 
     const settings = await siteSettingsRepo.upsertByClub(req.club, patch);
 

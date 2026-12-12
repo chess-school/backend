@@ -187,8 +187,13 @@ test('offer: по умолчанию none; владелец ставит ски�
     const junk = await call('PATCH', '/site/settings', 'Stranger', { offer: { kind: 'free_money', discountPercent: 999 } }, clubs.cocks._id);
     assert.deepEqual(junk.data.data.public.offer, { kind: 'none' });
 
-    const badPct = await call('PATCH', '/site/settings', 'Stranger', { offer: { kind: 'discount', discountPercent: 500 } }, clubs.cocks._id);
-    assert.equal(badPct.data.data.public.offer.discountPercent, 50, 'процент вне 1..100 → 50');
+    for (const bad of [500, 101, 0, -5, '', null, 'abc', 12.5]) {
+        const badPct = await call('PATCH', '/site/settings', 'Stranger', { offer: { kind: 'discount', discountPercent: bad } }, clubs.cocks._id);
+        assert.equal(badPct.status, 422, `процент ${JSON.stringify(bad)} отклоняется`);
+        assert.equal(badPct.data.code, 'BAD_DISCOUNT');
+    }
+    const after = await call('GET', '/site/settings?slug=chess-cocks');
+    assert.deepEqual(after.data.data.offer, { kind: 'none' }, 'отклонённый PATCH ничего не записал');
 
     // Другие поля настроек PATCH с offer не трогает
     const pub = await call('GET', '/site/settings?slug=chess-cocks');

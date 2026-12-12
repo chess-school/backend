@@ -9,6 +9,11 @@ const db = require('../helpers/pgTestDb');
 
 process.env.JWT_SECRET = 'integration-test-secret';
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_dummy';
+// Лимит заявок без Redis (счётчик в памяти процесса): иначе тесты делят счётчик с живым сервером,
+// а открытое соединение ioredis не даёт процессу теста завершиться.
+require('dotenv').config();
+delete process.env.REDIS_URL;
+process.env.LEADS_RATE_LIMIT = '15';
 
 let server, API, repos;
 const users = {};
@@ -118,7 +123,9 @@ test('канал связи: сохраняется, требует телефо
     assert.equal(noPhone.status, 422);
     assert.equal(noPhone.data.code, 'NO_PHONE');
 
-    // NO_EMAIL симметричен NO_PHONE; отдельной заявкой не проверяем: лимит 5 заявок/час/IP в этом файле уже выбран.
+    const noEmail = await call('POST', '/clubs/by-slug/club-a/leads', { body: { name: 'X', phone: '+48 600 000 001', contactChannel: 'email', consent: true } });
+    assert.equal(noEmail.status, 422);
+    assert.equal(noEmail.data.code, 'NO_EMAIL');
 
     const list = await call('GET', '/leads', { who: 'Owner', clubId: clubs.a._id });
     const olga = list.data.data.find((l) => l.name === 'Olga');
@@ -127,4 +134,35 @@ test('канал связи: сохраняется, требует телефо
 
     const anna = list.data.data.find((l) => l.name === 'Anna');
     assert.equal(anna.contactChannel, '', 'старые заявки без канала');
+});
+
+test('контакты проверяются по формату; скидка попадает в заявку с процентом', async () => {
+    for (const email of ['abc', 'a@b', 'a b@c.io']) {
+        const r = await call('POST', '/clubs/by-slug/club-a/leads', { body: { name: 'X', email, consent: true } });
+        assert.equal(r.status, 422, email);
+        assert.equal(r.data.code, 'BAD_EMAIL');
+    }
+    for (const phone of ['abcdefg', 'zzzz', '12345']) {
+        const r = await call('POST', '/clubs/by-slug/club-a/leads', { body: { name: 'X', phone, consent: true } });
+        assert.equal(r.status, 422, phone);
+        assert.equal(r.data.code, 'BAD_PHONE');
+    }
+
+    await repos.siteSettings.upsertByClub(clubs.a._id, { offer: { kind: 'discount', discountPercent: 30 } });
+    const ok = await call('POST', '/clubs/by-slug/club-a/leads', { body: { name: 'Disco', phone: '+48 (600) 000-002', consent: true } });
+    assert.equal(ok.status, 201);
+    const list = await call('GET', '/leads', { who: 'Owner', clubId: clubs.a._id });
+    const disco = list.data.data.find((l) => l.name === 'Disco');
+    assert.equal(disco.offerKind, 'discount');
+    assert.equal(disco.offerPercent, 30);
+});
+
+test('антиспам: после лимита заявок с одного IP — 429', async () => {
+    let last;
+    for (let i = 0; i < 16; i++) {
+        last = await call('POST', '/clubs/by-slug/club-a/leads', { body: { name: 'Spam', email: `s${i}@x.io`, consent: true } });
+        if (last.status === 429) break;
+    }
+    assert.equal(last.status, 429);
+    assert.equal(last.data.code, 'RATE_LIMITED');
 });

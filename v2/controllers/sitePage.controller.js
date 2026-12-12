@@ -36,6 +36,11 @@ const resolvePublicClub = async (req) => {
 
 const pageSlug = (req) => String(req.params.slug || '').toLowerCase().trim().slice(0, 60);
 
+// Сайт клуба — фиксированный набор страниц (совпадает с навигацией и редактором). Любой другой slug
+// не создаём и не публикуем: иначе PUT/publish на произвольный адрес плодил невидимые страницы.
+const EDITABLE_PAGES = siteGenerate.PAGES;
+const unknownPage = (res) => res.status(404).json({ msg: 'Unknown site page.', code: 'UNKNOWN_PAGE' });
+
 /** @route GET /api/v2/site/pages/:slug — ПУБЛИЧНАЯ опубликованная страница клуба. */
 const getPublicPage = async (req, res) => {
     const club = await resolvePublicClub(req);
@@ -58,6 +63,7 @@ const listPages = async (req, res) => {
 /** @route GET /api/v2/site/pages/admin/:slug — черновик для редактора; нет — стартовый шаблон. */
 const getAdminPage = async (req, res) => {
     const slug = pageSlug(req);
+    if (!EDITABLE_PAGES.includes(slug)) return unknownPage(res);
     const page = await sitePageRepo.findByClubSlug(req.club, slug);
     if (page) {
         return res.json({ data: { page, isNew: false } });
@@ -70,8 +76,9 @@ const getAdminPage = async (req, res) => {
 /** @route PUT /api/v2/site/pages/:slug — создать/перезаписать черновик (блоки санитайзятся). */
 const savePage = async (req, res) => {
     const slug = pageSlug(req);
-    if (!slug) return res.status(422).json({ msg: 'Page slug is required.', code: 'VALIDATION_ERROR' });
+    if (!EDITABLE_PAGES.includes(slug)) return unknownPage(res);
     const b = req.body || {};
+    if (!Array.isArray(b.blocks)) return res.status(422).json({ msg: 'blocks must be an array.', code: 'VALIDATION_ERROR' });
     const blocks = sanitizeBlocks(b.blocks);
     const title = typeof b.title === 'string' ? b.title.trim().slice(0, 160) : '';
 
@@ -86,6 +93,7 @@ const savePage = async (req, res) => {
 /** @route POST /api/v2/site/pages/:slug/publish — опубликовать страницу. */
 const publishPage = async (req, res) => {
     const slug = pageSlug(req);
+    if (!EDITABLE_PAGES.includes(slug)) return unknownPage(res);
     const page = await sitePageRepo.publish(req.club, slug, req.user.id);
     if (!page) return next404(res);
     res.json({ data: { page } });
@@ -130,21 +138,30 @@ const generatePages = async (req, res) => {
     }
 
     const club = await clubRepo.findById(req.club);
-    const summary = await siteGenerate.generatePages({
-        clubId: req.club,
-        text: text.trim(),
-        urls,
-        clubName: (club && club.name) || 'the club',
-        clubSlug: (club && club.slug) || '',
-        lang: req.language || 'en',
-        updatedBy: req.user.id,
-        repo: sitePageRepo,
-    });
+    let summary;
+    try {
+        summary = await siteGenerate.generatePages({
+            clubId: req.club,
+            text: text.trim(),
+            urls,
+            clubName: (club && club.name) || 'the club',
+            clubSlug: (club && club.slug) || '',
+            updatedBy: req.user.id,
+            repo: sitePageRepo,
+        });
+    } catch (e) {
+        if (e instanceof siteGenerate.SiteGenError) {
+            return res.status(e.statusCode).json({ msg: e.message, code: e.code, ...(e.extra || {}) });
+        }
+        console.error('site generate failed:', e && e.message);
+        return res.status(502).json({ msg: 'AI generation failed. Please try again later.', code: 'GEN_FAILED' });
+    }
 
-    if (!summary.length) {
+    if (!summary.pages.length) {
         return res.status(502).json({ msg: 'The AI did not return usable content. Try adding more text or a clearer document.', code: 'GEN_EMPTY' });
     }
-    res.json({ data: { pages: summary } });
+    // unreadable — ссылки, которые не удалось открыть: фронт предупреждает, что их содержимое не учтено.
+    res.json({ data: { pages: summary.pages, unreadable: summary.unreadable } });
 };
 
 module.exports = { getPublicPage, listPages, getAdminPage, savePage, publishPage, deletePage, generatePages };

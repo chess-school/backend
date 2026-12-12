@@ -11,6 +11,8 @@
 //
 // Текстовые поля многоязычны: { pl, uk, en }. Фронт на рендере выбирает язык с фолбэком.
 
+const crypto = require('crypto');
+
 const LANGS = ['pl', 'uk', 'en'];
 
 // Срезаем любые теги и управляющие угловые скобки, нормализуем пробелы, режем по длине.
@@ -149,8 +151,10 @@ const sanitizeBlocks = (blocks) => {
         if (!fn) continue;                                   // неизвестный тип → выброс
         const props = fn(b.props || {});
         if (props === null) continue;                        // бессмысленный блок → выброс
+        const id = typeof b.id === 'string' ? b.id.replace(/[^\w-]/g, '').slice(0, 40) : '';
         out.push({
-            id: typeof b.id === 'string' ? b.id.replace(/[^\w-]/g, '').slice(0, 40) : '',
+            // Пустой id (сгенерированные/старые блоки) — выдаём свой: по нему фронт различает блоки.
+            id: id || `b${crypto.randomBytes(6).toString('hex')}`,
             type: b.type,
             props,
         });

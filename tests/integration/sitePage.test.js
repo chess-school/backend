@@ -186,10 +186,35 @@ test('валидация: битый slug страницы → 400 INVALID_ID', 
 });
 
 test('удаление страницы владельцем; затем публичный запрос → 404', async () => {
-    await call('PUT', '/site/pages/temp', { who: 'OwnerA', clubId: clubs.a._id, body: { blocks: [{ type: 'divider', props: {} }] } });
-    await call('POST', '/site/pages/temp/publish', { who: 'OwnerA', clubId: clubs.a._id });
-    const del = await call('DELETE', '/site/pages/temp', { who: 'OwnerA', clubId: clubs.a._id });
+    await call('PUT', '/site/pages/achievements', { who: 'OwnerA', clubId: clubs.a._id, body: { blocks: [{ type: 'divider', props: {} }] } });
+    await call('POST', '/site/pages/achievements/publish', { who: 'OwnerA', clubId: clubs.a._id });
+    const del = await call('DELETE', '/site/pages/achievements', { who: 'OwnerA', clubId: clubs.a._id });
     assert.equal(del.status, 200);
-    const gone = await call('GET', '/site/pages/temp', { slug: 'club-a' });
+    const gone = await call('GET', '/site/pages/achievements', { slug: 'club-a' });
     assert.equal(gone.status, 404);
+});
+
+test('только стандартные страницы: PUT/publish/редактор на чужой slug → 404 UNKNOWN_PAGE, ничего не создаётся', async () => {
+    const put = await call('PUT', '/site/pages/nope', { who: 'OwnerA', clubId: clubs.a._id, body: { blocks: [{ type: 'divider', props: {} }] } });
+    assert.equal(put.status, 404);
+    assert.equal(put.data.code, 'UNKNOWN_PAGE');
+    const pub = await call('POST', '/site/pages/nope/publish', { who: 'OwnerA', clubId: clubs.a._id });
+    assert.equal(pub.status, 404);
+    const adm = await call('GET', '/site/pages/admin/nope', { who: 'OwnerA', clubId: clubs.a._id });
+    assert.equal(adm.status, 404);
+    const list = await call('GET', '/site/pages', { who: 'OwnerA', clubId: clubs.a._id });
+    assert.ok(!list.data.data.some((p) => p.slug === 'nope'));
+});
+
+test('blocks не массив → 422, страница не затирается; у блоков без id появляется id', async () => {
+    const bad = await call('PUT', '/site/pages/about', { who: 'OwnerA', clubId: clubs.a._id, body: { blocks: 'garbage' } });
+    assert.equal(bad.status, 422);
+    const noBlocks = await call('PUT', '/site/pages/about', { who: 'OwnerA', clubId: clubs.a._id, body: { title: 'x' } });
+    assert.equal(noBlocks.status, 422);
+
+    const ok = await call('PUT', '/site/pages/about', { who: 'OwnerA', clubId: clubs.a._id, body: { blocks: [{ type: 'divider', props: {} }, { type: 'divider', props: {} }] } });
+    assert.equal(ok.status, 200);
+    const ids = ok.data.data.page.blocks.map((b) => b.id);
+    assert.ok(ids.every((id) => /^b[0-9a-f]{12}$/.test(id)), 'выданы id');
+    assert.notEqual(ids[0], ids[1]);
 });

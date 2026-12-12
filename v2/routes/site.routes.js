@@ -73,7 +73,7 @@ router.get('/pages/:slug', optionalAuth, slugParam, pageController.getPublicPage
 router.put('/pages/:slug', authMiddleware, resolveClub, resolveClub.requireClub, requireOwner,
     slugParam, pageController.savePage);
 
-// Автогенерация черновиков страниц из текста/документа/ссылок через `claude -p` (только владелец).
+// Автогенерация черновиков страниц из текста/документа/ссылок через Claude API (только владелец).
 // Регистрируем ДО /pages/:slug/publish и /pages/:slug — у 'generate' нет :slug-коллизии.
 router.post('/pages/generate', authMiddleware, resolveClub, resolveClub.requireClub, requireOwner,
     uploadDoc, pageController.generatePages);

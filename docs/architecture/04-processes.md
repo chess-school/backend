@@ -510,14 +510,14 @@ sequenceDiagram
     participant F as Front или сайт клуба
     participant A as API
     participant D as DB
-    participant CL as claude CLI
+    participant CL as Claude API
     O->>A: POST /clubs {name, slug?, city, plan}
     A->>D: Club (уникальный slug, лимиты плана), ClubMembership owner
     A->>D: User.roles += COACH, upsert Coach (syncStaffCapability)
     O->>A: POST /members/invite {email, role} с X-Club-Id
     A->>D: пользователь существует? canAssignRole? членство active, для trainer/admin выдаётся COACH
     O->>A: POST /site/pages/generate {text, urls, document}
-    A->>CL: execFile claude -p, строгий JSON блоков
+    A->>CL: Claude API (web_fetch по ссылкам), строгий JSON блоков
     CL-->>A: pages home/about/coaches/achievements
     A->>D: sanitizeBlocks и SitePage draft
     O->>A: PUT /site/pages/:slug, затем POST /site/pages/:slug/publish

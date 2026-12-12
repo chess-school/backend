@@ -58,7 +58,7 @@ flowchart LR
     deepl["DeepL<br/>перевод профилей тренеров"]
     google["Google OAuth<br/>в коде не найден"]
     dns["Vercel DNS<br/>DNS-зона домена"]
-    claude["Claude CLI<br/>генерация страниц сайта клуба"]
+    claude["Claude API<br/>генерация страниц сайта клуба"]
 
     guest --> platform
     student --> platform
@@ -71,7 +71,7 @@ flowchart LR
     platform -->|"translateText"| deepl
     platform -.->|"не реализовано"| google
     dns -.->|"A-записи chess.motorcycles"| platform
-    platform -->|"execFile claude -p"| claude
+    platform -->|"Claude API"| claude
 ```
 
 Примечания:

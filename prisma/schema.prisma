@@ -354,13 +354,19 @@ model Puzzle {
   @@map("puzzles")
 }
 
-// Дебютная/справочная статистика позиций: id = FEN, m = ходы со статистикой партий.
-model Position {
-  id String @id // FEN-строка
-  t  Int? // всего партий
-  m  Json? // [{ s:SAN, g:games, w:white, d:draw, l:loss }]
+// Дерево вариантов: статистика ходов позиции, отдельно по базе (db) и корзине рейтинга (bucket).
+//   db     — 'masters' (партии за доской, TWIC) | 'online' (Lichess Elite);
+//   bucket — средний рейтинг пары игроков, округлённый вниз до 100 (2400 = 2400–2499; 0 = рейтинга нет).
+// Фильтр «рейтинг от N до N» = сумма корзин в диапазоне. Строит scripts/build-opening-tree.js.
+model OpeningStat {
+  fen    String // FEN только расстановки (fen.split(' ')[0])
+  db     String
+  bucket Int
+  t      Int // всего партий через позицию в этой корзине
+  m      Json // [{ s:SAN, g, w:победы белых, d:ничьи, l:победы чёрных }]
 
-  @@map("positions")
+  @@id([fen, db, bucket])
+  @@map("opening_stats")
 }
 
 // Прогресс ученика по курсу-конструктору (Фаза A5): одна строка = один пройденный блок.
@@ -749,12 +755,21 @@ enum SitePageStatus {
 
 // Архив партий (справочный, ~16900). white/black — строки (имена), не рефы.
 model Game {
-  id     String  @id
-  white  String?
-  black  String?
-  result String?
-  eco    String?
-  an     String?
+  id       String  @id
+  white    String?
+  black    String?
+  result   String?
+  eco      String?
+  an       String?
+  source   String? // 'masters' (за доской) | 'online'
+  whiteElo Int?
+  blackElo Int?
+  date     String? // как в PGN: 2013.12.31 (может быть с ??)
+  event    String?
+  // Ходы в SAN через пробел, каждый с пробелом в конце ("e4 c5 Nf3 "), первые 60 полуходов.
+  // По префиксу ищутся партии позиции и строится дерево игрока. Индексы text_pattern_ops и
+  // lower(white|black) — в миграции 20261212130000_opening_trees (Prisma их не выражает).
+  sans     String?
 
   @@index([white])
   @@index([black])

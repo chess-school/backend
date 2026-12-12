@@ -6,6 +6,7 @@
 //                 Если известен только один и он < N — отбрасываем.
 //   --dir=PATH    корень с *.pgn (по умолчанию ~/chess-data/games), сканируется рекурсивно.
 //   --limit=N     остановиться после N обработанных партий.
+//   --source=S    masters (за доской: TWIC) | online (Lichess Elite) — обязательно.
 //
 // Game-модель: id, white, black, result, eco, an(movetext). id = sha1(теги+ходы) →
 // дедуп пересечений источников (TWIC ↔ chessnerd) через createMany({skipDuplicates}).
@@ -16,6 +17,7 @@ const fs = require('fs');
 const readline = require('readline');
 const crypto = require('crypto');
 const makeScriptPrisma = require('./_prismaClient');
+const { sanTokens, toSansKey } = require('../v2/utils/pgnMoves');
 
 const DRY = process.argv.includes('--dry');
 const arg = (k, d) => {
@@ -23,6 +25,12 @@ const arg = (k, d) => {
   return a ? a.slice(k.length + 3) : d;
 };
 const MIN_ELO = parseInt(arg('minElo', '2300'), 10);
+// Какой базе принадлежат партии: masters (за доской) | online. Определяет дерево вариантов.
+const SOURCE = arg('source', '');
+if (!['masters', 'online'].includes(SOURCE)) {
+  console.error('[import-games] укажите --source=masters или --source=online');
+  process.exit(1);
+}
 const DIR = arg('dir', path.join(os.homedir(), 'chess-data', 'games'));
 const LIMIT = arg('limit', '') ? parseInt(arg('limit', ''), 10) : Infinity;
 const BATCH = 2000;
@@ -71,6 +79,12 @@ function buildGame(lines) {
     result: tags.Result || null,
     eco: tags.ECO || null,
     an,
+    source: SOURCE,
+    whiteElo: weOk ? we : null,
+    blackElo: beOk ? be : null,
+    date: tags.Date && tags.Date !== '????.??.??' ? tags.Date.slice(0, 10) : null,
+    event: tags.Event ? tags.Event.slice(0, 200) : null,
+    sans: toSansKey(sanTokens(an)),
   };
 }
 
@@ -86,7 +100,7 @@ async function flush(buf) {
 (async () => {
   const t0 = Date.now();
   const files = walk(DIR);
-  console.log(`[import-games] dir=${DIR} файлов=${files.length} minElo=${MIN_ELO} dry=${DRY}`);
+  console.log(`[import-games] dir=${DIR} файлов=${files.length} source=${SOURCE} minElo=${MIN_ELO} dry=${DRY}`);
   const before = await prisma.game.count();
   console.log(`[import-games] games в БД до импорта: ${before}`);
 

@@ -38,11 +38,20 @@ router.get(
 );
 
 /**
- * @route   GET /api/v2/chessdb/games/:fen
- * @desc    Получить список партий для текущей позиции (FEN).
+ * @route   POST /api/v2/chessdb/games-by-history
+ * @desc    Партии, прошедшие через линию ходов: { moves: [SAN…] | pgn, db, min, max, player?, color? }.
  * @access  Public
  */
 router.post('/games-by-history', chessDBController.getGamesByPgnHistory);
+
+/** @route GET /api/v2/chessdb/ranges — рейтинги и число партий в каждой базе. */
+router.get('/ranges', chessDBController.getRanges);
+
+/** @route GET /api/v2/chessdb/players?q= — поиск игрока по началу имени. */
+router.get('/players', chessDBController.searchPlayers);
+
+/** @route GET /api/v2/chessdb/player-tree?name=&color=&moves=&source= — дерево игрока. */
+router.get('/player-tree', chessDBController.getPlayerTree);
 
 // Если вы используете ваш `withErrorHandling`, оберните экспорт в него
 // module.exports = withErrorHandling(router);
